@@ -17,4 +17,4 @@ pub mod data;
 pub mod server;
 
 pub use data::{DataDir, plain, random_hex};
-pub use server::{CliServer, ServerOptions, StartError, default_settings};
+pub use server::{CliServer, ServerOptions, StartError, bundled_extensions, default_settings};

@@ -27,7 +27,7 @@ desktop/
 fn main() {
     noirapi_shell::run(
         noirapi_shell::ShellConfig::new("myapp.desktop", include_str!("../../build/build-id"))
-            .setting("extension=pdo_sqlite")
+            .setting("upload_max_filesize=45M")
             .setting("upload_max_filesize=45M")
             .data_dir("storage")
             .warm_up(&["/", "/admin/"]),
@@ -60,7 +60,7 @@ build/scripts/build.sh <dir> --rebuild     # rebuild the Docker images too
 | `build/templates/frontend/` | the default loading and error page (`window.showError(message, log)`) |
 | `build/templates/windows/hooks.nsh` | installer hooks: clear an older version's `php\` before installing, and on uninstall |
 | `build/docker/tauri.Dockerfile` | Rust 1.99.1, cargo-xwin, Tauri CLI 2.12.6, NSIS 3.11, and the gate's tools (rustfmt, clippy, cargo-deny, cargo-machete, cargo-outdated, WebKitGTK for Linux tests, php-cli) |
-| `build/docker/php.Dockerfile` | the official PHP 8.5.13 NTS x64 build (sha256-checked); `php-pick.sh` copies php.exe, php8.dll and an app's `PHP_EXTENSIONS` with the DLLs each one loads |
+| `build/docker/php.Dockerfile` | the official PHP 8.5.13 NTS x64 build (sha256-checked); `php-pick.sh` copies php.exe, php8.dll and an app's `PHP_EXTENSIONS` with the DLLs each one loads; the shell loads every extension found there (no second list in `main.rs`) |
 | `build/scripts/stage-app.sh` | stages an app (`desktop.conf`), production `vendor/`, the router, the config, `noirapi prebuild`, `app.phar`, `build-id` |
 | `build/scripts/build-phar.php` | the signed (SHA-256) archive whose stub is the router |
 | `build/scripts/build.sh` | images, PHP, staging, loading page, icons, cross-compile, NSIS installer |

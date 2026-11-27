@@ -7,7 +7,7 @@
 //! ```ignore
 //! noirapi_shell::run(
 //!     ShellConfig::new("myapp.desktop", include_str!("../../build/build-id"))
-//!         .setting("extension=pdo_sqlite")
+//!         .setting("upload_max_filesize=45M")
 //!         .data_dir("storage")
 //!         .warm_up(&["/", "/admin/"]),
 //!     tauri::generate_context!(),
@@ -95,7 +95,7 @@ impl ShellConfig {
         self
     }
 
-    /// One `-d` setting, e.g. `extension=pdo_sqlite` or `upload_max_filesize=45M`.
+    /// One `-d` setting, e.g. `upload_max_filesize=45M`. Extensions need none: the shell loads every DLL in `php\ext\`.
     #[must_use]
     pub fn setting(mut self, setting: &str) -> Self {
         self.settings.push(setting.to_string());
@@ -263,13 +263,13 @@ mod tests {
     #[test]
     fn setters_collect_in_order() {
         let config = ShellConfig::new("app.desktop", "b")
-            .setting("extension=pdo_sqlite")
-            .setting("extension=mbstring")
+            .setting("upload_max_filesize=45M")
+            .setting("post_max_size=46M")
             .data_dir("storage")
             .env("A", "1")
             .secret_env("APP_SECRET_KEY")
             .warm_up(&["/", "/login"]);
-        assert_eq!(config.settings, ["extension=pdo_sqlite", "extension=mbstring"]);
+        assert_eq!(config.settings, ["upload_max_filesize=45M", "post_max_size=46M"]);
         assert_eq!(config.data_dirs, ["storage"]);
         assert_eq!(config.env, [("A".to_string(), "1".to_string())]);
         assert_eq!(config.secret_env, "APP_SECRET_KEY");

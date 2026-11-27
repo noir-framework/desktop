@@ -59,7 +59,10 @@ fn raw_get(port: u16, path: &str, cookie: Option<&str>) -> String {
 
     let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
     let cookie = cookie.map(|c| format!("Cookie: {c}\r\n")).unwrap_or_default();
-    write!(stream, "GET {path} HTTP/1.0\r\nHost: 127.0.0.1\r\n{cookie}Connection: close\r\n\r\n").unwrap();
+    // one write: write!() sends the pieces of its format separately, and php -S sometimes rejects a request that
+    // arrives split ("Invalid request (Malformed HTTP request)")
+    let request = format!("GET {path} HTTP/1.0\r\nHost: 127.0.0.1\r\n{cookie}Connection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).unwrap();
     let mut response = String::new();
     stream.read_to_string(&mut response).unwrap();
     response

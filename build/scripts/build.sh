@@ -104,6 +104,8 @@ docker run --rm "${HOST_IDS[@]}" \
         # $COPY: paths without spaces, split on purpose
         tar -cf - --exclude=target --exclude=gen --exclude=dist --exclude="build/app" $COPY | tar -xf - -C /work
         cd "/work/$APP_REL/src-tauri"
+        # the target volume is shared by every app: drop the bundles of earlier builds, so /out gets only this one
+        rm -rf "/target/$TARGET/release/bundle"
         cargo tauri build --runner cargo-xwin --target "$TARGET" --bundles nsis
         rm -rf /out/unpacked && mkdir -p /out/unpacked
         cp /target/$TARGET/release/bundle/nsis/*.exe /out/

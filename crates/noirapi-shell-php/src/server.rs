@@ -1,6 +1,8 @@
 //! PHP's built-in server as a child process: `php -n -d … -S 127.0.0.1:<port> -t <docroot> <router>`.
 //!
 //! - **No php.ini** (`-n`): every setting is a `-d` ([`default_settings`], then the app's, later ones win).
+//! - **Extensions**: every `php_<name>.dll` in `extension_dir` is loaded ([`bundled_extensions`]). The build copies
+//!   exactly the app's `PHP_EXTENSIONS` (desktop.conf) there, so that list is the only one.
 //! - **Ready** when PHP prints its own "Development Server (http://…) started" line on stderr. Polling the port is
 //!   slower: on Windows a connect to a port nobody listens on yet takes ~0.5–2 s to fail (the SYN is retried).
 //! - **Locked to the window**: a per-launch token. The shared router (`build/templates/router.php`) turns
@@ -66,7 +68,8 @@ pub fn default_settings() -> Vec<String> {
 pub struct ServerOptions {
     /// php.exe (php on Linux, for tests)
     pub php: PathBuf,
-    /// `-d extension_dir=…`; an `extension_dir` relative to php.exe would resolve against the cwd
+    /// `-d extension_dir=…` (an `extension_dir` relative to php.exe would resolve against the cwd); each
+    /// `php_<name>.dll` in it is loaded
     pub extension_dir: Option<PathBuf>,
     /// the router script: the app's `app.phar` (its stub requires `htdocs/router.php`)
     pub router: PathBuf,
@@ -78,7 +81,7 @@ pub struct ServerOptions {
     pub config_name: String,
     /// `opcache.cache_id`: letters and digits of the app identifier
     pub cache_id: String,
-    /// `-d` settings after [`default_settings`] (later ones win), e.g. `extension=pdo_sqlite`
+    /// `-d` settings after [`default_settings`] (later ones win), e.g. `upload_max_filesize=45M`
     pub settings: Vec<String>,
     /// extra environment for PHP, e.g. the app's secret
     pub env: Vec<(String, String)>,
@@ -247,6 +250,9 @@ fn command(options: &ServerOptions, port: u16, token: &str) -> Command {
     command.arg("-n");
     if let Some(dir) = &options.extension_dir {
         command.arg("-d").arg(format!("extension_dir={}", dir.display()));
+        for name in bundled_extensions(dir) {
+            command.arg("-d").arg(format!("extension={name}"));
+        }
     }
     for setting in default_settings().iter().chain(&options.settings) {
         command.arg("-d").arg(setting);
@@ -276,6 +282,24 @@ fn command(options: &ServerOptions, port: u16, token: &str) -> Command {
     }
 
     command
+}
+
+/// The extensions in `dir`, by name (`php_pdo_sqlite.dll` → `pdo_sqlite`), sorted; none if it cannot be read (PHP then
+/// starts without them and the app reports what is missing).
+#[must_use]
+pub fn bundled_extensions(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let file = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            file.strip_prefix("php_").and_then(|rest| rest.strip_suffix(".dll")).map(String::from)
+        })
+        .collect();
+    names.sort();
+
+    names
 }
 
 /// Copies PHP's stderr into the log; sends `true` once the "Development Server … started" line appears, `false` if
@@ -364,5 +388,26 @@ mod tests {
         assert_eq!(args[0], "-n");
         assert!(args.contains(&"opcache.cache_id=comexampleapp".to_string()));
         assert!(args.ends_with(&["-t".into(), "/opt/app".into(), "/opt/app/app.phar".into()]));
+    }
+
+    #[test]
+    fn loads_every_extension_the_build_bundled() {
+        let base = std::env::temp_dir().join(format!("noirapi-shell-php-ext-{}", crate::random_hex(4).unwrap()));
+        let ext = base.join("php/ext");
+        fs::create_dir_all(&ext).unwrap();
+        for file in ["php_zip.dll", "PHP_CURL.DLL", "php_pdo_sqlite.dll", "libsqlite3.dll", "php_x.so", "readme.txt"] {
+            fs::write(ext.join(file), "").unwrap();
+        }
+        assert_eq!(bundled_extensions(&ext), ["curl", "pdo_sqlite", "zip"]);
+        assert_eq!(bundled_extensions(&base.join("missing")), Vec::<String>::new());
+
+        let options = ServerOptions::bundled(&base, DataDir::new(&base), "app.desktop", "com.example.app");
+        let args: Vec<String> =
+            command(&options, 5000, "t").get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        let dir = args.iter().position(|a| a.starts_with("extension_dir=")).unwrap();
+        assert_eq!(args[dir + 2], "extension=curl", "right after extension_dir, before the settings");
+        assert!(args.contains(&"extension=zip".to_string()));
+
+        fs::remove_dir_all(base).unwrap();
     }
 }
