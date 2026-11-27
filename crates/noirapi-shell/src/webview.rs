@@ -5,6 +5,8 @@
 //! - CREATED 2026-11-27 from an earlier app's `desktop/src-tauri/src/lib.rs` (its commits e98c26a..ae454ec: no flash at
 //!   start, PDFs in an app window, downloads shown in Explorer) and its `htdocs/share/js/theme.js` / `site.css` (no
 //!   right-click menu, no touchpad back/forward swipe), moved into the shell so every app has them.
+//! - CHANGES 2026-11-27: the page script writes CSSOM (`style.overscrollBehaviorX`) instead of inserting a `<style>`,
+//!   which a strict CSP refuses (an earlier app serves noirapi's `csp: default`).
 
 use std::path::Path;
 
@@ -132,6 +134,11 @@ pub fn show_download(path: &Path) {
 /// - no back/forward on a two-finger touchpad swipe: that is Chromium's overscroll history navigation, which
 ///   `overscroll-behavior-x: none` stops (wry already turns off the touch-screen swipe);
 /// - `<html data-desktop>`, for an app's own desktop-only CSS.
+///
+/// It adds nothing that a page's Content Security Policy governs (no `<style>`, no inline style markup, no
+/// `<script>`): WebView2 runs the script itself whatever the CSP says, but an element it inserted would be refused
+/// under noirapi's strict CSP (`style-src 'self' 'nonce-…'`). Listeners, attributes and CSSOM writes
+/// (`element.style.x = …`) are allowed.
 pub const PAGE_SCRIPT: &str = r#"(() => {
     const editable = (node) => node instanceof Element
         && node.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])');
@@ -141,21 +148,36 @@ pub const PAGE_SCRIPT: &str = r#"(() => {
         }
     }, true);
     const desktop = () => {
-        const style = document.createElement('style');
-        style.textContent = 'html, body { overscroll-behavior-x: none; }';
-        (document.head || document.documentElement).appendChild(style);
-        document.documentElement.dataset.desktop = '';
+        const root = document.documentElement;
+        if (root) {
+            root.style.overscrollBehaviorX = 'none';
+            root.setAttribute('data-desktop', '');
+        }
+        if (document.body) {
+            document.body.style.overscrollBehaviorX = 'none';
+        }
     };
-    if (document.documentElement) {
-        desktop();
-    } else {
-        document.addEventListener('DOMContentLoaded', desktop, { once: true });
-    }
+    desktop();
+    document.addEventListener('DOMContentLoaded', desktop, { once: true });
 })();"#;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_page_script_adds_nothing_a_strict_csp_refuses() {
+        for refused in [
+            "createElement('style')",
+            "createElement('script')",
+            "innerHTML",
+            "insertAdjacentHTML",
+            "setAttribute('style'",
+        ] {
+            assert!(!PAGE_SCRIPT.contains(refused), "{refused}");
+        }
+        assert!(PAGE_SCRIPT.contains("style.overscrollBehaviorX = 'none'"));
+    }
 
     fn url(text: &str) -> Url {
         text.parse().unwrap_or_else(|e| panic!("{text}: {e}"))

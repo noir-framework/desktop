@@ -31,7 +31,7 @@ INSTALL=${DEV_INSTALL_DIR:-"$(wslpath "$LOCALAPPDATA_WIN")/$PRODUCT"}
 case "$MODE" in
     --shell) "$SHELL_REPO/build/scripts/build.sh" "$DESKTOP" ;;
     --no-build) ;;
-    "") "$SHELL_REPO/build/scripts/stage-app.sh" "$DESKTOP" ;;
+    "") STAGE_ONLY=1 "$SHELL_REPO/build/scripts/build.sh" "$DESKTOP" ;;
     *) echo "unknown option $MODE" >&2; exit 2 ;;
 esac
 

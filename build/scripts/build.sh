@@ -3,6 +3,7 @@
 #
 #   build/scripts/build.sh <app desktop dir> [--rebuild]     e.g. ../myapp/desktop, examples/hello
 #   SKIP_STAGE=1 build/scripts/build.sh <dir>                only recompile the shell (reuse app.phar, php-win)
+#   STAGE_ONLY=1 build/scripts/build.sh <dir>                only PHP for Windows and app.phar (dev-deploy.sh)
 #
 #   1. images: noirapi-desktop-tauri (Rust, cargo-xwin, Tauri CLI, NSIS, the gate's tools) and
 #      noirapi-desktop-php-win (the official PHP build); --rebuild builds them again
@@ -27,18 +28,20 @@ REBUILD=${2:-}
 source "$DESKTOP/desktop.conf"
 TAURI_IMAGE=noirapi-desktop-tauri:2.12.6
 PHP_IMAGE=noirapi-desktop-php-win:8.5.13
+STAGE_IMAGE=noirapi-desktop-stage:8.5
 TARGET=x86_64-pc-windows-msvc
 HOST_IDS=(-e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)")
 
 image() { # name dockerfile
     if [ "$REBUILD" = "--rebuild" ] || ! docker image inspect "$1" > /dev/null 2>&1; then
         echo "== docker build $1"
-        docker build -t "$1" -f "$SHELL_REPO/build/docker/$2" "$SHELL_REPO/build/docker"
+        docker build "${BUILD_LIMITS[@]}" -t "$1" -f "$SHELL_REPO/build/docker/$2" "$SHELL_REPO/build/docker"
     fi
 }
 
 image "$TAURI_IMAGE" tauri.Dockerfile
 image "$PHP_IMAGE" php.Dockerfile
+image "$STAGE_IMAGE" stage.Dockerfile
 
 if [ -z "${SKIP_STAGE:-}" ]; then
     echo "== PHP for Windows [${PHP_EXTENSIONS:-}] -> build/php-win"
@@ -46,10 +49,23 @@ if [ -z "${SKIP_STAGE:-}" ]; then
     mkdir -p "$DESKTOP/build/php-win"
     docker run --rm "${LIMITS[@]}" "${HOST_IDS[@]}" -e EXTENSIONS="${PHP_EXTENSIONS:-}" -v "$DESKTOP/build/php-win:/out" "$PHP_IMAGE"
 
-    "$SHELL_REPO/build/scripts/stage-app.sh" "$DESKTOP"
+    # staging runs the app's PHP, Composer and PRE_STAGE (npm), so it runs in a capped container too: as the host user,
+    # with the repos at their host paths (the parent read-only, for path repositories; the app and its desktop dir
+    # writable: PRE_STAGE builds into the app, staging into <desktop>/build)
+    APP_DIR=$(cd "$DESKTOP/${APP_ROOT:?desktop.conf: APP_ROOT}" && pwd)
+    PARENT_DIR=$(dirname "$SHELL_REPO")
+    docker run --rm "${LIMITS[@]}" --user "$(id -u):$(id -g)" -e HOME=/tmp/stage-home \
+        -e PHP_BIN=php -e COMPOSER_BIN=/usr/local/bin/composer \
+        -v "$PARENT_DIR:$PARENT_DIR:ro" -v "$APP_DIR:$APP_DIR" -v "$DESKTOP:$DESKTOP" -w "$SHELL_REPO" \
+        "$STAGE_IMAGE" "$SHELL_REPO/build/scripts/stage-app.sh" "$DESKTOP"
 fi
 
-APP_NAME=$(php8.5 -r 'echo json_decode(file_get_contents($argv[1]), true)["productName"];' "$DESKTOP/src-tauri/tauri.conf.json")
+if [ -n "${STAGE_ONLY:-}" ]; then
+    echo "== staged (STAGE_ONLY): $DESKTOP/build/app.phar"
+    exit 0
+fi
+
+APP_NAME=$(sed -n 's/^ *"productName": *"\([^"]*\)".*/\1/p' "$DESKTOP/src-tauri/tauri.conf.json" | head -1)
 rm -rf "$DESKTOP/build/frontend" "$DESKTOP/build/windows"
 mkdir -p "$DESKTOP/build/frontend" "$DESKTOP/build/windows"
 if [ -f "$DESKTOP/frontend/index.html" ]; then

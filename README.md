@@ -53,7 +53,8 @@ build/scripts/dev-deploy.sh <dir> --shell  # ... also the exe and php\ (after a 
 ```
 
 Every container these scripts run is capped at 4 CPUs, 8 GB of memory and 100 MB/s of disk I/O
-(`build/scripts/limits.sh`). `dev-deploy.sh` closes the running app by PID, never by image name.
+(`build/scripts/limits.sh`; image builds at 4 CPUs and 8 GB). Staging (the app's Composer install, `noirapi prebuild`,
+its `PRE_STAGE` such as an npm build, the phar) runs in one too (`build/docker/stage.Dockerfile`), as the host user. `dev-deploy.sh` closes the running app by PID, never by image name.
 
 ## Pieces
 

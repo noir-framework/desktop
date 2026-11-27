@@ -7,3 +7,5 @@ LIMITS=(--cpus=4 --memory=8g --memory-swap=8g -e CARGO_BUILD_JOBS=4)
 if [ -b "$DOCKER_DISK" ]; then
     LIMITS+=(--device-read-bps "$DOCKER_DISK:100mb" --device-write-bps "$DOCKER_DISK:100mb")
 fi
+# docker build (the classic builder of Docker 20.10) takes CPU and memory limits, not disk I/O ones
+BUILD_LIMITS=(--cpu-period=100000 --cpu-quota=400000 --memory=8g --memory-swap=8g)
