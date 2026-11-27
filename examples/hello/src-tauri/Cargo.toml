@@ -1,0 +1,22 @@
+# The smallest app on the common shell: proves the shell, the shared router and build/scripts/build.sh without any
+# real app's code (the plan, step S0). A real app's crate looks the same, in its own repo, with a path (later git)
+# dependency on crates/noirapi-shell.
+[package]
+name = "hello"
+description = "Example app on the noirapi desktop shell"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[build-dependencies]
+tauri-build.workspace = true
+
+[dependencies]
+noirapi-shell.workspace = true
+tauri.workspace = true
+
+[lints]
+workspace = true

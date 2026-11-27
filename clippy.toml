@@ -1,0 +1,5 @@
+# Tests may unwrap: a panic there is the failure report.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+# product names that are not code
+doc-valid-idents = ["OPcache", "WebView2", "WebKitGTK", "a desktop program", "SQLite", "MariaDB", "..", "PHPUnit", "PHPStan"]

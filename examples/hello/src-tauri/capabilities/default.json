@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "The local loading page only. The app itself (http://127.0.0.1) gets no Tauri IPC: no \"remote\" entry.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

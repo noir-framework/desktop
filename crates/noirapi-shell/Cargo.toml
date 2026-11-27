@@ -1,0 +1,18 @@
+[package]
+name = "noirapi-shell"
+description = "The common desktop shell of noirapi apps: a Tauri 2 window over the app's own PHP (noirapi-shell-php)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+noirapi-shell-php.workspace = true
+tauri.workspace = true
+serde_json.workspace = true
+iana-time-zone.workspace = true
+
+[lints]
+workspace = true

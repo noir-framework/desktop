@@ -1,0 +1,38 @@
+# cargo deny check (build/scripts/gate.sh): known advisories, licences, duplicate/banned crates, sources.
+[graph]
+targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
+all-features = false
+
+[advisories]
+# unmaintained crates deep in Tauri's tree are reported, not failed: we cannot replace them from here
+unmaintained = "workspace"
+ignore = []
+
+[licenses]
+# the licences in Tauri's dependency tree (2026-11-27); a new one fails the gate until it is reviewed and added
+allow = [
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "Zlib",
+    "Unicode-3.0",
+    "MPL-2.0",
+    "CC0-1.0",
+    "Unlicense",
+]
+confidence-threshold = 0.9
+# our own crates
+private = { ignore = true }
+
+[bans]
+# Tauri's tree has many duplicate versions (windows-sys, getrandom, …): shown, not failed
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

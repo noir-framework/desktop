@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <!-- The loading page of a noirapi desktop app (build/scripts/build.sh fills in the name). An app with its own
+         desktop/frontend/index.html uses that instead; it must keep window.showError(message, logPath). -->
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{APP_NAME}}</title>
+    <style>
+        :root { color-scheme: light dark; --bg: #f4f8fc; --fg: #14202e; --muted: #5b6b7c; --accent: #0b6bcb; --sun: #f59e0b; --err: #b42318; }
+        @media (prefers-color-scheme: dark) { :root { --bg: #0e1621; --fg: #e6edf5; --muted: #93a4b7; --accent: #4da3ff; --sun: #fbbf24; --err: #ff8a80; } }
+        html, body { height: 100%; margin: 0; }
+        body { display: grid; place-items: center; background: var(--bg); color: var(--fg); font: 15px/1.5 "Segoe UI", system-ui, sans-serif; }
+        main { text-align: center; max-width: 34rem; padding: 2rem; }
+        .sigil { font-size: 2rem; font-weight: 600; color: var(--accent); line-height: 1.2; }
+        .scan { height: 2px; width: 12rem; margin: 1.25rem auto; background: linear-gradient(90deg, transparent, var(--sun), transparent); background-size: 50% 100%; background-repeat: no-repeat; animation: scan 1.4s ease-in-out infinite; }
+        @keyframes scan { from { background-position: -100% 0; } to { background-position: 200% 0; } }
+        .muted { color: var(--muted); }
+        #error { display: none; text-align: left; }
+        #error h1 { color: var(--err); font-size: 1.1rem; }
+        #error pre { white-space: pre-wrap; word-break: break-word; background: rgba(127, 127, 127, .12); padding: .75rem; border-radius: .4rem; font-size: .85rem; }
+        body.failed #loading { display: none; }
+        body.failed #error { display: block; }
+    </style>
+</head>
+<body>
+<main>
+    <div id="loading">
+        <div class="sigil" aria-hidden="true">{{APP_NAME}}</div>
+        <div class="scan" aria-hidden="true"></div>
+        <p class="muted">Starting…</p>
+    </div>
+    <div id="error" role="alert">
+        <h1>The app could not start</h1>
+        <pre id="error-text"></pre>
+        <p class="muted">Log: <code id="error-log"></code></p>
+    </div>
+</main>
+<script>
+    // called by the desktop shell (window.eval) when the PHP server does not come up
+    window.showError = (message, logPath) => {
+        document.getElementById('error-text').textContent = message;
+        document.getElementById('error-log').textContent = logPath;
+        document.body.classList.add('failed');
+    };
+    if (Array.isArray(window.__startupError)) {
+        window.showError(...window.__startupError);
+    }
+</script>
+</body>
+</html>

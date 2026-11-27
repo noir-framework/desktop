@@ -1,0 +1,6 @@
+/target/
+# per app: staged app, PHP runtime, build id, installers (build/scripts/build.sh)
+/examples/*/build/
+/examples/*/dist/
+/examples/*/src-tauri/gen/
+/examples/*/src-tauri/icons/

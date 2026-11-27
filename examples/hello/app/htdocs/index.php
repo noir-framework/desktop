@@ -1,0 +1,29 @@
+<?php
+
+/* The example app: one page that shows what the shell gave PHP. */
+
+declare(strict_types=1);
+
+$rows = [
+    'PHP'          => PHP_VERSION . (PHP_ZTS ? ' ZTS' : ' NTS') . ' ' . PHP_OS_FAMILY,
+    'CONFIG'       => (string) getenv('CONFIG'),
+    'NOIRAPI_DATA' => (string) getenv('NOIRAPI_DATA'),
+    'secret'       => strlen((string) getenv('NOIRAPI_SECRET_KEY')) . ' characters',
+    'time zone'    => date_default_timezone_get(),
+    'php.ini'      => php_ini_loaded_file() ?: 'none',
+    'extensions'   => implode(', ', get_loaded_extensions()),
+    'request'      => $_SERVER['REQUEST_METHOD'] . ' ' . $_SERVER['REQUEST_URI'],
+];
+?>
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Hello</title><link rel="stylesheet" href="/style.css?v=1"></head>
+<body>
+<h1>Hello from the noirapi desktop shell</h1>
+<table>
+<?php foreach ($rows as $key => $value): ?>
+    <tr><th><?= htmlspecialchars($key) ?></th><td><?= htmlspecialchars($value) ?></td></tr>
+<?php endforeach ?>
+</table>
+</body>
+</html>

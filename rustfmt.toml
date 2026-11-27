@@ -1,0 +1,4 @@
+# One style for every crate and app shell (cargo fmt --check is part of build/scripts/gate.sh).
+edition = "2024"
+max_width = 120
+use_small_heuristics = "Max"
