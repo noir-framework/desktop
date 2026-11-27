@@ -21,6 +21,11 @@
 //! 4. The window goes to the gate URL, which sets the per-launch cookie, then to `/`.
 //! 5. On exit (or a crash: the Job Object) PHP ends with the shell.
 //!
+//! In the window (module [`webview`], each part switchable in [`ShellConfig`]): the page colour and the user's colour
+//! mode (`data\ui-theme`) from the first frame, so nothing flashes white; documents behind `target=_blank` links (a
+//! PDF) in app windows of their own, signed in, without an address bar; downloads shown in Explorer; web links in the
+//! PC's browser; no right-click menu and no touchpad back/forward swipe (release builds).
+//!
 //! Every PHP setting is on the command line (`-n -d …`); the writable root is `%LOCALAPPDATA%\<identifier>\`
 //! (`NOIRAPI_DATA`); the per-install secret (`data\secret.key`) reaches PHP in the environment variable the app
 //! names ([`ShellConfig::secret_env`]). The PHP time zone is the PC's, unless the app fixes one.
@@ -29,13 +34,26 @@
 //! - CREATED 2026-11-27 from an earlier app's `desktop/src-tauri/src/lib.rs` (the window half), for the common shell
 //!   (`the plan`, step S0): the app supplies names, settings and folders through [`ShellConfig`]; the PC's time zone
 //!   replaces an earlier app's hard-coded `Europe/Paris` (its PLAN §8.1).
+//! - CHANGES 2026-11-27: an earlier app's window work since the extraction (no flash at start, PDF windows, downloads
+//!   in Explorer, no right-click menu or swipe navigation) as [`webview`] and `ShellConfig` switches; links outside
+//!   the app open in the PC's browser instead of the app window.
 
+pub mod webview;
+
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
 use noirapi_shell_php::{CliServer, DataDir, ServerOptions, StartError};
-use tauri::{AppHandle, Manager as _, RunEvent, WebviewUrl, WebviewWindowBuilder, Wry};
+use tauri::webview::{DownloadEvent, NewWindowResponse};
+use tauri::{AppHandle, Manager as _, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry};
+
+use webview::Target;
+pub use webview::{DocumentWindow, PageColors, Rgb};
+
+/// Labels of the document windows: each needs its own.
+static NEXT_WINDOW: AtomicUsize = AtomicUsize::new(1);
 
 /// What an app tells the shell. Built with [`ShellConfig::new`] and the chained setters.
 #[derive(Debug, Clone)]
@@ -57,6 +75,14 @@ pub struct ShellConfig {
     /// a fixed PHP time zone; `None`: the PC's
     pub time_zone: Option<String>,
     pub window: WindowSize,
+    /// the window's colour before the first page paints, light and dark: the app's page background
+    pub page: PageColors,
+    /// `target=_blank` links to the app's own pages open in app windows of this size; `None`: refused
+    pub documents: Option<DocumentWindow>,
+    /// a finished download is shown selected in Explorer
+    pub show_downloads: bool,
+    /// [`webview::PAGE_SCRIPT`] in release builds: no right-click menu outside text fields, no swipe navigation
+    pub desktop_pages: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -86,7 +112,38 @@ impl ShellConfig {
             warm_up: vec!["/".to_string()],
             time_zone: None,
             window: WindowSize::default(),
+            page: PageColors::default(),
+            documents: Some(DocumentWindow::default()),
+            show_downloads: true,
+            desktop_pages: true,
         }
+    }
+
+    /// The app's page background (e.g. Bootstrap's `--bs-body-bg`), light and dark.
+    #[must_use]
+    pub fn page_colors(mut self, light: Rgb, dark: Rgb) -> Self {
+        self.page = PageColors { light, dark };
+        self
+    }
+
+    /// The size of document windows, or `None` to refuse `target=_blank` links to the app's own pages.
+    #[must_use]
+    pub fn document_windows(mut self, size: Option<DocumentWindow>) -> Self {
+        self.documents = size;
+        self
+    }
+
+    #[must_use]
+    pub fn show_downloads(mut self, show: bool) -> Self {
+        self.show_downloads = show;
+        self
+    }
+
+    /// `false` keeps the browser's right-click menu and swipe navigation on the app's pages.
+    #[must_use]
+    pub fn desktop_pages(mut self, on: bool) -> Self {
+        self.desktop_pages = on;
+        self
     }
 
     #[must_use]
@@ -153,15 +210,21 @@ pub fn run(config: ShellConfig, context: tauri::Context<Wry>) {
         .setup(move |app| {
             // PHP first: it starts while WebView2 is still being created
             let handle = app.handle().clone();
+            let behaviour = config.clone();
             thread::spawn(move || open_when_ready(&handle, &config));
 
+            // the colour mode the user picked in the app, else Windows' own (None)
+            let data = app.path().app_local_data_dir().ok().map(|base| DataDir::new(&base).data());
+            let theme = data.as_deref().and_then(webview::ui_theme);
             let title = app.package_info().name.clone();
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+            let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title(title)
                 .inner_size(window.width, window.height)
                 .min_inner_size(window.min_width, window.min_height)
-                .center()
-                .build()?;
+                .center();
+            let behaviour = Behaviour::new(&behaviour, theme);
+            let main = app_window(builder, app.handle(), behaviour).build()?;
+            paint(&main, behaviour.page);
 
             Ok(())
         })
@@ -182,6 +245,116 @@ pub fn run(config: ShellConfig, context: tauri::Context<Wry>) {
             drop(state.0.lock().unwrap_or_else(PoisonError::into_inner).take());
         }
     });
+}
+
+/// What every window of the app does (from [`ShellConfig`]): copied into the windows' handlers.
+#[derive(Debug, Clone, Copy)]
+struct Behaviour {
+    page: PageColors,
+    documents: Option<DocumentWindow>,
+    show_downloads: bool,
+    desktop_pages: bool,
+    theme: Option<tauri::Theme>,
+}
+
+impl Behaviour {
+    fn new(config: &ShellConfig, theme: Option<tauri::Theme>) -> Self {
+        Self {
+            page: config.page,
+            documents: config.documents,
+            show_downloads: config.show_downloads,
+            desktop_pages: config.desktop_pages,
+            theme,
+        }
+    }
+}
+
+/// A window of the app (the main one, a document): the theme, the page script, and where links, new windows and
+/// downloads go.
+fn app_window<'a, M: tauri::Manager<Wry>>(
+    builder: WebviewWindowBuilder<'a, Wry, M>,
+    handle: &AppHandle,
+    behaviour: Behaviour,
+) -> WebviewWindowBuilder<'a, Wry, M> {
+    let mut builder = builder.theme(behaviour.theme);
+    if behaviour.desktop_pages && !cfg!(debug_assertions) {
+        builder = builder.initialization_script(webview::PAGE_SCRIPT);
+    }
+    let pages = handle.clone();
+    let opener = handle.clone();
+    builder =
+        builder.on_navigation(move |url| follow(&pages, url)).on_new_window(
+            move |url, features| match webview::target(&url, app_port(&opener)) {
+                Target::App => document_window(&opener, url, features, behaviour)
+                    .map_or(NewWindowResponse::Deny, |window| NewWindowResponse::Create { window }),
+                Target::Outside => {
+                    webview::open_outside(&url);
+                    NewWindowResponse::Deny
+                }
+                Target::Refused => NewWindowResponse::Deny,
+            },
+        );
+    if behaviour.show_downloads {
+        builder = builder.on_download(downloads);
+    }
+
+    builder
+}
+
+/// A document (`target=_blank` to the app's own page, e.g. a PDF) in an app window: built here, so it has no browser
+/// address bar, and in the opener's WebView2 environment (`window_features`), so it shares the session. WebView2's PDF
+/// viewer gives zoom, print and save. The window takes the document's title. `None` when documents are off.
+fn document_window(
+    handle: &AppHandle,
+    url: tauri::Url,
+    features: tauri::webview::NewWindowFeatures,
+    behaviour: Behaviour,
+) -> Option<WebviewWindow<Wry>> {
+    let size = behaviour.documents?;
+    let label = format!("doc-{}", NEXT_WINDOW.fetch_add(1, Ordering::Relaxed));
+    let builder = WebviewWindowBuilder::new(handle, label, WebviewUrl::External(url))
+        .window_features(features)
+        .title(handle.package_info().name.clone())
+        .inner_size(size.width, size.height)
+        .center()
+        .on_document_title_changed(|window, title| {
+            let _ = window.set_title(&title);
+        });
+    let window = app_window(builder, handle, behaviour).build().ok()?;
+    paint(&window, behaviour.page);
+
+    Some(window)
+}
+
+/// Whether the window may follow `url`: the app's pages yes; a web page or e-mail address goes to the PC's browser or
+/// mail program instead; anything else is refused.
+fn follow(handle: &AppHandle, url: &tauri::Url) -> bool {
+    match webview::target(url, app_port(handle)) {
+        Target::App => true,
+        Target::Outside => {
+            webview::open_outside(url);
+            false
+        }
+        Target::Refused => false,
+    }
+}
+
+/// A finished download (saved in Downloads, as in a browser) is shown in Explorer.
+fn downloads(_webview: tauri::Webview<Wry>, event: DownloadEvent<'_>) -> bool {
+    if let DownloadEvent::Finished { path: Some(path), success: true, .. } = event {
+        webview::show_download(&path);
+    }
+    true
+}
+
+/// The page colour for the window's actual theme (the user's, or Windows'), instead of WebView2's white.
+fn paint(window: &WebviewWindow<Wry>, page: PageColors) {
+    let _ = window.set_background_color(Some(page.for_theme(window.theme().ok()).color()));
+}
+
+/// The port of the app's PHP server, once it is up.
+fn app_port(handle: &AppHandle) -> Option<u16> {
+    handle.state::<PhpState>().0.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(CliServer::port)
 }
 
 /// Starts PHP, then sends the window to the app, or shows why it could not start.

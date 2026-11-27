@@ -16,6 +16,9 @@
 # app.phar) are switched off through TAURI_CONFIG, as clippy and the tests do not bundle.
 set -euo pipefail
 
+# shellcheck source=limits.sh
+source "$(dirname "${BASH_SOURCE[0]}")/limits.sh"
+
 SHELL_REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 TAURI_IMAGE=noirapi-desktop-tauri:2.12.6
 OUTDATED=${1:-}
@@ -24,7 +27,7 @@ if ! docker image inspect "$TAURI_IMAGE" > /dev/null 2>&1; then
     docker build -t "$TAURI_IMAGE" -f "$SHELL_REPO/build/docker/tauri.Dockerfile" "$SHELL_REPO/build/docker"
 fi
 
-docker run --rm \
+docker run --rm "${LIMITS[@]}" \
     -e OUTDATED="$OUTDATED" \
     -e TAURI_CONFIG='{"bundle":{"resources":null}}' \
     -v "$SHELL_REPO:/src:ro" \

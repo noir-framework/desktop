@@ -48,14 +48,19 @@ build/scripts/build.sh examples/hello      # the example's installer -> examples
 build/scripts/build.sh ../myapp/desktop       # an app's installer -> ../myapp/desktop/dist/
 SKIP_STAGE=1 build/scripts/build.sh <dir>  # only recompile the shell
 build/scripts/build.sh <dir> --rebuild     # rebuild the Docker images too
+build/scripts/dev-deploy.sh ../myapp/desktop  # dev loop on this PC's Windows: new app.phar into the installed app, restart
+build/scripts/dev-deploy.sh <dir> --shell  # ... also the exe and php\ (after a shell change); --no-build: deploy as is
 ```
+
+Every container these scripts run is capped at 4 CPUs, 8 GB of memory and 100 MB/s of disk I/O
+(`build/scripts/limits.sh`). `dev-deploy.sh` closes the running app by PID, never by image name.
 
 ## Pieces
 
 | Path | What |
 | --- | --- |
 | `crates/noirapi-shell-php` | PHP as a child process (`CliServer`: start, readiness from PHP's own line, the gate URL, warm-up, Job Object, stop) and the writable root (`DataDir`: `data\`, `logs\`, `temp\`, `secret.key`). No Tauri: tested on Linux against a real `php -S` |
-| `crates/noirapi-shell` | the window: `ShellConfig` (the app's settings) and `run()`: PHP first, the loading page, warm-up, the gate, the PC's time zone, PHP's end with the shell |
+| `crates/noirapi-shell` | the window: `ShellConfig` (the app's settings) and `run()`: PHP first, the loading page, warm-up, the gate, the PC's time zone, PHP's end with the shell; `webview`: how the app's pages behave (below) |
 | `build/templates/router.php` | the shared router, `htdocs/router.php` in every archive: the gate (`NOIRAPI_DESKTOP_TOKEN` → cookie `noirapi_desktop`, 403 without it), static files with cache headers, the app's `router.app.php` rules, then `index.php` |
 | `build/templates/frontend/` | the default loading and error page (`window.showError(message, log)`) |
 | `build/templates/windows/hooks.nsh` | installer hooks: clear an older version's `php\` before installing, and on uninstall |
@@ -75,6 +80,35 @@ build/scripts/build.sh <dir> --rebuild     # rebuild the Docker images too
    `NOIRAPI_SECRET_KEY`). There is no console window, and PHP runs in a Job Object that kills it with the shell.
 3. PHP is ready when it prints `Development Server (http://…) started`. The shell then requests the warm-up pages
    once and sends the window to `/__desktop/login?token=…`. The router turns that request into the cookie.
+
+## In the window
+
+What every app gets, each part switchable in `ShellConfig` (`crates/noirapi-shell/src/webview.rs`; from an earlier app):
+
+| What | How | Switch |
+| --- | --- | --- |
+| No white flash at start | The window takes the app's page colour before anything paints, and between the loading page and the app's first page. The colour comes from the user's colour mode: `data\ui-theme` (below), else Windows'. | `.page_colors(Rgb(..), Rgb(..))` (default: the default loading page's) |
+| Documents in app windows | A `target=_blank` link to the app's own page (a PDF) opens in an app window with WebView2's PDF viewer (zoom, print, save). The window has no address bar, is signed in (it shares the opener's WebView2 environment) and takes the document's title. | `.document_windows(Some(DocumentWindow { width, height }))`, `None` refuses them |
+| Downloads | A finished download is saved in Downloads and shown selected in Explorer. | `.show_downloads(false)` |
+| Links outside the app | http(s) and `mailto:` links open in the PC's browser or mail program. Other local servers, `file:` and the like are refused, in the window and as new windows. | always |
+| A desktop app, not a browser | Release builds only, so a debug build keeps Inspect. There is no right-click menu, except in text fields (cut, copy, paste). A two-finger touchpad swipe does not go back or forward (`overscroll-behavior-x: none`; wry already turns off the touch-screen swipe). The page gets `<html data-desktop>` for the app's own CSS. | `.desktop_pages(false)` |
+
+**The colour mode (`data\ui-theme`).** The window needs the user's light/dark choice before PHP is up, so the app
+writes it to `<NOIRAPI_DATA>\data\ui-theme` whenever the user signs in or changes it. The file holds `light`, `dark`
+or `auto` (anything else counts as auto, which follows Windows). The window theme also sets WebView2's
+`prefers-color-scheme`, which the loading page and an app's auto mode follow.
+
+**Left to the app** (web side; an earlier app has them):
+- Page changes that fade in: `@view-transition { navigation: auto }`. Fade in only the new page: a cross-fade shows
+  WebView2's white canvas halfway.
+- Speculation rules that prefetch on hover.
+- Confirm dialogs and toasts in the page, instead of `confirm()` / `alert()`.
+- A session cookie with an expiry for "remember me": WebView2 drops session-only cookies when the app closes.
+  `Secure` cookies do not work on `http://127.0.0.1`.
+
+Not covered yet: mouse side buttons and Alt+Left still go back. If the touchpad swipe still navigates on some PC, the
+fallback is the WebView2 argument `--disable-features=OverscrollHistoryNavigation`, which must keep Tauri's default
+arguments.
 
 ## Credits
 

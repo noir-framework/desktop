@@ -17,6 +17,9 @@
 # From an earlier app's desktop/build.sh (2026-11-27).
 set -euo pipefail
 
+# shellcheck source=limits.sh
+source "$(dirname "${BASH_SOURCE[0]}")/limits.sh"
+
 SHELL_REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 DESKTOP=$(cd "${1:?usage: build.sh <app desktop dir> [--rebuild]}" && pwd)
 REBUILD=${2:-}
@@ -41,7 +44,7 @@ if [ -z "${SKIP_STAGE:-}" ]; then
     echo "== PHP for Windows [${PHP_EXTENSIONS:-}] -> build/php-win"
     rm -rf "$DESKTOP/build/php-win"
     mkdir -p "$DESKTOP/build/php-win"
-    docker run --rm "${HOST_IDS[@]}" -e EXTENSIONS="${PHP_EXTENSIONS:-}" -v "$DESKTOP/build/php-win:/out" "$PHP_IMAGE"
+    docker run --rm "${LIMITS[@]}" "${HOST_IDS[@]}" -e EXTENSIONS="${PHP_EXTENSIONS:-}" -v "$DESKTOP/build/php-win:/out" "$PHP_IMAGE"
 
     "$SHELL_REPO/build/scripts/stage-app.sh" "$DESKTOP"
 fi
@@ -58,7 +61,7 @@ cp "$SHELL_REPO/build/templates/windows/hooks.nsh" "$DESKTOP/build/windows/hooks
 
 if [ ! -f "$DESKTOP/src-tauri/icons/icon.ico" ]; then
     echo "== icons from assets/icon-source.png"
-    docker run --rm "${HOST_IDS[@]}" -v "$DESKTOP:/src" "$TAURI_IMAGE" sh -c '
+    docker run --rm "${LIMITS[@]}" "${HOST_IDS[@]}" -v "$DESKTOP:/src" "$TAURI_IMAGE" sh -c '
         cd /src/src-tauri && cargo tauri icon ../assets/icon-source.png -o icons > /dev/null \
         && chown -R "$HOST_UID:$HOST_GID" icons'
 fi
@@ -90,7 +93,7 @@ echo "== cross-compile $BIN_NAME for $TARGET and bundle NSIS"
 mkdir -p "$DESKTOP/dist"
 # sources are copied into the container (Tauri writes src-tauri/gen/ while building); cargo's registry, the MSVC/SDK
 # download of cargo-xwin and the target dir stay in named volumes between builds
-docker run --rm "${HOST_IDS[@]}" \
+docker run --rm "${LIMITS[@]}" "${HOST_IDS[@]}" \
     -e TARGET="$TARGET" -e SHELL_REL="$SHELL_REL" -e APP_REL="$APP_REL" -e LOCK_REL="$LOCK_REL" -e BIN_NAME="$BIN_NAME" \
     -e COPY="${COPY[*]}" \
     -v "$PARENT:/src:ro" \
