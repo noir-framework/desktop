@@ -2,4 +2,4 @@
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 # product names that are not code
-doc-valid-idents = ["OPcache", "WebView2", "WebKitGTK", "a desktop program", "SQLite", "MariaDB", "..", "PHPUnit", "PHPStan"]
+doc-valid-idents = ["OPcache", "WebView2", "WebKitGTK", "SQLite", "MariaDB", "..", "PHPUnit", "PHPStan"]

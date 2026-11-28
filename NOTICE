@@ -1,5 +1,4 @@
-The shell (crates/noirapi-shell, crates/noirapi-shell-php) adapts the structure of tauri-php,
-by way of the an earlier app desktop shell:
+The shell (crates/noirapi-shell, crates/noirapi-shell-php) adapts the structure of tauri-php:
 https://github.com/mucan54/tauri-php
 
 MIT License
@@ -25,4 +24,4 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 PHP for Windows (build/php-win of each app, from windows.php.net) is distributed under its
-own licence, shipped as license.txt next to php.exe.
+own licence, shipped as php\license.txt.

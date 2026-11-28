@@ -43,18 +43,15 @@
 //! app fixes one.
 //!
 //! History:
-//! - CREATED 2026-11-27 from an earlier app's `desktop/src-tauri/src/lib.rs` (the window half), for the common shell
-//!   (`the plan`, step S0): the app supplies names, settings and folders through [`ShellConfig`]; the PC's time zone
-//!   replaces an earlier app's hard-coded `Europe/Paris` (its PLAN §8.1).
-//! - CHANGES 2026-11-27: an earlier app's window work since the extraction (no flash at start, PDF windows, downloads
-//!   in Explorer, no right-click menu or swipe navigation) as [`webview`] and `ShellConfig` switches; links outside
-//!   the app open in the PC's browser instead of the app window.
+//! - CREATED 2026-11-27: the window half of the shell; the app supplies names, settings and folders through
+//!   [`ShellConfig`]; PHP's time zone is the PC's unless the app fixes one.
+//! - CHANGES 2026-11-27: window behaviour (no flash at start, PDF windows, downloads in Explorer, no right-click menu
+//!   or swipe navigation) as [`webview`] and `ShellConfig` switches; links outside the app open in the PC's browser
+//!   instead of the app window.
 //! - CHANGES 2026-11-28: PHP inside the shell and the custom scheme instead of a `php -S` child behind a port and a
-//!   cookie gate (`the plan` E1, E2); [`ShellConfig::threads`]; files dragged from Explorer reach the page as HTML5 drop
-//!   events (`the plan` E7).
-//! - CHANGES 2026-11-28: the installed files are checked before PHP is loaded ([`ShellConfig::sealed`], `the plan` E9);
-//!   windows are built hidden and shown when their first page has loaded, from the user's "spinner on the screen before
-//!   starts loading anything so this (rare occurance) white screen will be completely off view".
+//!   cookie gate; [`ShellConfig::threads`]; files dragged from Explorer reach the page as HTML5 drop events.
+//! - CHANGES 2026-11-28: the installed files are checked before PHP is loaded ([`ShellConfig::sealed`]); windows go on
+//!   screen only once their first page has painted (cloaked until then), so WebView2's blank start is never seen.
 
 pub mod webview;
 

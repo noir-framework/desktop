@@ -4,8 +4,8 @@
  * Packs a staged app (<app>/desktop/build/app, from stage-app.sh) into one archive, <app>/desktop/build/app.phar:
  * app/, vendor/, sql/, htdocs/ (index.php, the shared router, the app's static files) and prebuilt/ (noirapi
  * prebuild: config, routes, ACL, translations, compiled templates), whichever of them the app has. The installer
- * ships it next to php\, and the shell runs it (the stub below) for every request with PHP inside its own process
- * (the plan E1): no loose PHP, CSS or config file.
+ * ships it next to php\, and the shell runs it (the stub below) for every request with PHP inside its own process:
+ * no loose PHP, CSS or config file.
  *
  *     php -d phar.readonly=0 build/scripts/build-phar.php <app>/desktop/build/app <app>/desktop/build/app.phar
  *
@@ -14,8 +14,7 @@
  * checksum without a key, so it stops edits, not someone who rebuilds the archive. PHP checks it on every request
  * (~28 ms on Windows, measured; phar.cache_list does not help): the price of the sealed layout, chosen knowingly.
  *
- * From an earlier app's desktop/scripts/build-phar.php (2026-11-27); vendor/ and prebuilt/ are now optional (an app
- * without Composer, e.g. examples/hello).
+ * vendor/ and prebuilt/ are optional (an app without Composer, e.g. examples/hello).
  */
 
 declare(strict_types=1);

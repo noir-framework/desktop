@@ -11,10 +11,9 @@
 //! match it field for field; the shell refuses a DLL of another version.
 //!
 //! History:
-//! - CREATED 2026-11-28 from the user's request "ok build the noirapi.dll": `sapi.c` and its `build.rs` moved here
-//!   from `noirapi-shell-php`, which linked `php8ts.dll` into the exe (Windows loaded it before `main`).
-//! - CHANGES 2026-11-28: installed next to the exe, not in `php\`, from the user's "as noirapi.dll will not be closely
-//!   related to php/ it will have some other functions we will need. move it nex tto the myapp.exe".
+//! - CREATED 2026-11-28: `sapi.c` and its `build.rs` moved here from `noirapi-shell-php`, which linked `php8ts.dll`
+//!   into the exe (Windows loaded it before `main`).
+//! - CHANGES 2026-11-28: installed next to the exe, not in `php\`: it is the shell's native library, not PHP's.
 
 // the whole crate is the C boundary: a table of the SAPI's functions
 #![allow(unsafe_code)]

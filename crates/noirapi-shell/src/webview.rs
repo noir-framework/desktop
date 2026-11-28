@@ -2,14 +2,13 @@
 //! documents and downloads go, and the page script that makes a web page feel like a desktop app.
 //!
 //! History:
-//! - CREATED 2026-11-27 from an earlier app's `desktop/src-tauri/src/lib.rs` (its commits e98c26a..ae454ec: no flash at
-//!   start, PDFs in an app window, downloads shown in Explorer) and its `htdocs/share/js/theme.js` / `site.css` (no
-//!   right-click menu, no touchpad back/forward swipe), moved into the shell so every app has them.
+//! - CREATED 2026-11-27: no flash at start, PDFs in an app window, downloads shown in Explorer, no right-click menu,
+//!   no touchpad back/forward swipe, in the shell so every app has them.
 //! - CHANGES 2026-11-27: the page script writes CSSOM (`style.overscrollBehaviorX`) instead of inserting a `<style>`,
-//!   which a strict CSP refuses (an earlier app serves noirapi's `csp: default`).
+//!   which a strict CSP refuses (e.g. noirapi's `csp: default`).
 //! - CHANGES 2026-11-28: the app's pages are the custom scheme (`app_url()`, `http://app.localhost` on Windows) instead
-//!   of `http://127.0.0.1:<port>`; `target()` no longer needs the port (`the plan` E2). The loading page's "painted"
-//!   signal ([`PAINTED_PATH`]) and [`BROWSER_ARGS`], so a window goes on screen with its page already drawn.
+//!   of `http://127.0.0.1:<port>`; `target()` no longer needs the port. The loading page's "painted" signal
+//!   ([`PAINTED_PATH`]) and [`BROWSER_ARGS`], so a window goes on screen with its page already drawn.
 
 use std::path::Path;
 

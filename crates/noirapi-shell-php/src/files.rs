@@ -1,4 +1,4 @@
-//! Files PHP hands to the shell instead of sending them itself (`the plan` E4): noirapi's `Response::sendFile()` with
+//! Files PHP hands to the shell instead of sending them itself: noirapi's `Response::sendFile()` with
 //! config `send_file: {header: X-Noirapi-File}` answers with that header (the file's absolute path) and no body; the
 //! shell then sends the file.
 //!
@@ -11,8 +11,7 @@
 //!   hand-over header go.
 //!
 //! History:
-//! - CREATED 2026-11-28 for `the plan` E4 (the user's "explore how we can serve static resources such as pdf"):
-//!   the shell's half of noirapi's `send_file`, as nginx's `X-Accel-Redirect` is on the web.
+//! - CREATED 2026-11-28: the shell's half of noirapi's `send_file`, as nginx's `X-Accel-Redirect` is on the web.
 
 use std::fs::File;
 use std::io::{Read as _, Seek as _, SeekFrom};

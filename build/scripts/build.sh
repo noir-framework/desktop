@@ -7,6 +7,11 @@
 #   UNSEALED=1 build/scripts/build.sh <dir>                  an empty integrity list: the exe does not check its files
 #                                                            (dev-deploy.sh --shell, so app.phar can be swapped)
 #   TAURI_CONFIG='{"identifier":"…test"}' build.sh <dir>     a test build with its own data folder (Tauri merges it)
+#   PUBLISHER="Acme Ltd" COPYRIGHT="…" build.sh <dir>        the publisher for this build (desktop.conf's otherwise)
+#
+# The publisher (the installer, the exe's details, the uninstall entry) and the copyright line are the app's, never
+# the shell's: PUBLISHER and COPYRIGHT from the environment, else from desktop.conf; a build without a publisher stops.
+# COPYRIGHT defaults to "Copyright © <year> <publisher>".
 #
 #   1. images: noirapi-desktop-tauri (Rust, cargo-xwin, Tauri CLI, NSIS, the gate's tools) and
 #      noirapi-desktop-php-win (the official PHP build); --rebuild builds them again
@@ -18,10 +23,8 @@
 #      file in php\, which the app compiles in (ShellConfig::sealed) and checks at every launch before it loads PHP
 #   6. cross-compile the app's Tauri crate and bundle the NSIS installer -> <dir>/dist/
 #
-# The app's repo and this one must be siblings (e.g. ~/src/myapp and ~/src/noirapi-desktop): the app's crate depends on
-# crates/noirapi-shell by a relative path, which the container keeps.
-#
-# From an earlier app's desktop/build.sh (2026-11-27).
+# The app's repo and this one must be siblings (e.g. ~/src/myapp and ~/src/noirapi-desktop): the app's crate depends
+# on crates/noirapi-shell by a relative path, which the container keeps.
 set -euo pipefail
 
 # shellcheck source=limits.sh
@@ -31,7 +34,17 @@ SHELL_REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 DESKTOP=$(cd "${1:?usage: build.sh <app desktop dir> [--rebuild]}" && pwd)
 REBUILD=${2:-}
 # shellcheck source=/dev/null
+# the environment's publisher wins over desktop.conf's
+ENV_PUBLISHER=${PUBLISHER:-}
+ENV_COPYRIGHT=${COPYRIGHT:-}
 source "$DESKTOP/desktop.conf"
+PUBLISHER=${ENV_PUBLISHER:-${PUBLISHER:-}}
+COPYRIGHT=${ENV_COPYRIGHT:-${COPYRIGHT:-}}
+if [ -z "$PUBLISHER" ] && [ -z "${STAGE_ONLY:-}" ]; then
+    echo "no publisher: set PUBLISHER in $DESKTOP/desktop.conf or in the environment (PUBLISHER=\"…\" build.sh …)" >&2
+    exit 1
+fi
+COPYRIGHT=${COPYRIGHT:-"Copyright © $(date +%Y) $PUBLISHER"}
 TAURI_IMAGE=noirapi-desktop-tauri:2.12.6-embed
 PHP_IMAGE=noirapi-desktop-php-win:8.5.13-ts
 STAGE_IMAGE=noirapi-desktop-stage:8.5
@@ -123,7 +136,8 @@ mkdir -p "$DESKTOP/dist"
 # download of cargo-xwin and the target dir stay in named volumes between builds
 docker run --rm "${LIMITS[@]}" "${HOST_IDS[@]}" \
     -e TARGET="$TARGET" -e SHELL_REL="$SHELL_REL" -e APP_REL="$APP_REL" -e LOCK_REL="$LOCK_REL" -e BIN_NAME="$BIN_NAME" \
-    -e COPY="${COPY[*]}" -e UNSEALED="${UNSEALED:-}" ${TAURI_CONFIG:+-e TAURI_CONFIG="$TAURI_CONFIG"} \
+    -e COPY="${COPY[*]}" -e UNSEALED="${UNSEALED:-}" \
+    -e PUBLISHER="$PUBLISHER" -e COPYRIGHT="$COPYRIGHT" -e USER_TAURI_CONFIG="${TAURI_CONFIG:-}" \
     -v "$PARENT:/src:ro" \
     -v "$DESKTOP/dist:/out" \
     -v noirapi-desktop-cargo-registry:/usr/local/cargo/registry \
@@ -138,7 +152,7 @@ docker run --rm "${LIMITS[@]}" "${HOST_IDS[@]}" \
         # noirapi.dll: built with the shell workspace (its lock); installed next to the exe (bundle.resources)
         (cd "/work/$SHELL_REL" && cargo xwin build --release --locked --target "$TARGET" -p noirapi-php)
         cp "/target/$TARGET/release/noirapi.dll" "/work/$APP_REL/build/noirapi.dll"
-        rm -f "/work/$APP_REL/build/php-win/noirapi.dll" # where builds of the morning put it
+        rm -f "/work/$APP_REL/build/php-win/noirapi.dll" # an earlier layout
         # the list the exe checks at launch, with the paths as installed (php-win is php\)
         cd "/work/$APP_REL/build"
         if [ -n "$UNSEALED" ]; then
@@ -152,7 +166,14 @@ docker run --rm "${LIMITS[@]}" "${HOST_IDS[@]}" \
         cd "/work/$APP_REL/src-tauri"
         # the target volume is shared by every app: drop the bundles of earlier builds, so /out gets only this one
         rm -rf "/target/$TARGET/release/bundle"
-        cargo tauri build --runner cargo-xwin --target "$TARGET" --bundles nsis
+        # the publisher and copyright for the installer and the exe, under a TAURI_CONFIG given by the caller (it wins)
+        TAURI_CONFIG=$(php -r '"'"'$own = ["bundle" => ["publisher" => getenv("PUBLISHER"), "copyright" => getenv("COPYRIGHT")]];
+            $user = json_decode(getenv("USER_TAURI_CONFIG") ?: "{}", true) ?: [];
+            echo json_encode(array_replace_recursive($own, $user), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);'"'"')
+        echo "== publisher: $PUBLISHER ($COPYRIGHT)"
+        # --config, not the TAURI_CONFIG variable: the bundler (the installer) reads only the flag; the CLI hands it on
+        # to the exe build as TAURI_CONFIG
+        cargo tauri build --runner cargo-xwin --target "$TARGET" --bundles nsis --config "$TAURI_CONFIG"
         rm -rf /out/unpacked && mkdir -p /out/unpacked
         cp /target/$TARGET/release/bundle/nsis/*.exe /out/
         # the bare exe, for a quick run without installing

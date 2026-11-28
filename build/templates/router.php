@@ -3,7 +3,7 @@
 /*
  * The shared router of a noirapi desktop app. build/scripts/stage-app.sh copies it to the staged app's
  * htdocs/router.php; the app.phar stub requires it, and the shell runs the archive for every request with PHP inside
- * its own process (the plan E1; PHP_SAPI 'noirapi-shell'). There is no port and no gate: the window reaches PHP through
+ * its own process (PHP_SAPI 'noirapi-shell'). There is no port and no gate: the window reaches PHP through
  * the shell's custom scheme only.
  *
  * 1. Static files from the archive, with cache headers (PHP sends none by itself, so every page would re-fetch its
@@ -11,10 +11,10 @@
  *    phar have no time (filemtime() is 0): the prebuild's stands in.
  * 2. The app's own rules, from htdocs/router.app.php when the app has one (returns an array):
  *        'spa' => ['/admin/' => 'admin/index.html']   a path prefix whose unknown paths get that file (an SPA's
- *                                                     history fallback, as nginx's try_files does on hosted)
+ *                                                     history fallback, as nginx's try_files does on a server)
  * 3. Everything else goes to index.php, the app. The shell logs every request (logs\php.log).
  *
- * History: CHANGES 2026-11-28 (the plan E8): the php -S gate (NOIRAPI_DESKTOP_TOKEN, cookie noirapi_desktop) and the
+ * History: CHANGES 2026-11-28: the php -S gate (NOIRAPI_DESKTOP_TOKEN, cookie noirapi_desktop) and the
  * php -S log line are gone with php -S.
  */
 

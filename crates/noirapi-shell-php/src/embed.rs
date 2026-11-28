@@ -1,4 +1,4 @@
-//! PHP inside the shell's own process (`the plan` E1): no `php -S`, no port, no child process.
+//! PHP inside the shell's own process: no `php -S`, no port, no child process.
 //!
 //! [`Php::start`] loads `noirapi.dll` (the shell's native library, `crates/noirapi-php`: for now the SAPI, linked to
 //! PHP), starts PHP once on its first request thread, which then starts the others; [`Php::submit`] hands a
@@ -21,11 +21,10 @@
 //! before any of that, so no code of a changed file runs.
 //!
 //! History:
-//! - CREATED 2026-11-28 for `the plan` E1, from the user's request "embed the php into the rust shell, and we dont need
-//!   to have external php -S process"; replaces the `ProcessPool` of `php -S` workers that S1 planned.
+//! - CREATED 2026-11-28: PHP inside the shell's own process, replacing a `php -S` child process.
 //! - CHANGES 2026-11-28: PHP is reached through `noirapi.dll`'s table (`ffi::load`) instead of being linked into the
-//!   exe, so it is loaded only after the integrity check (`the plan` E9). `noirapi.dll` next to the exe (it will carry
-//!   more of the shell than PHP), `php8ts.dll` preloaded from `php\`.
+//!   exe, so it is loaded only after the integrity check; `noirapi.dll` next to the exe, `php8ts.dll` preloaded from
+//!   `php\`.
 
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};

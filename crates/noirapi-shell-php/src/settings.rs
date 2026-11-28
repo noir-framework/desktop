@@ -1,9 +1,9 @@
 //! What PHP starts with ([`default_settings`], [`bundled_extensions`]) and why it did not start ([`StartError`]).
 //!
 //! History:
-//! - CREATED 2026-11-28 from `server.rs` (the `php -S` runtime, deleted in `the plan` E8): the parts the embedded PHP
-//!   keeps. Dropped with it: `opcache.cache_id`, `opcache.file_cache_fallback` and `opcache.enable_cli`, which only a
-//!   second PHP process (or the CLI SAPI) needed.
+//! - CREATED 2026-11-28 from the `php -S` runtime (since removed): the parts the embedded PHP keeps. Dropped with it:
+//!   `opcache.cache_id`, `opcache.file_cache_fallback` and `opcache.enable_cli`, which only a second PHP process (or
+//!   the CLI SAPI) needed.
 
 use std::fs;
 use std::path::{Path, PathBuf};

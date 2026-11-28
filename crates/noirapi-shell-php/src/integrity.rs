@@ -1,4 +1,4 @@
-//! The installed files, checked before any of them is loaded (`the plan` E9).
+//! The installed files, checked before any of them is loaded.
 //!
 //! `build/scripts/build.sh` writes the SHA-256 of every file the shell loads or runs (`app.phar`, `noirapi.dll` next to
 //! the exe, and everything in `php\`: `php8ts.dll`, the extensions and their DLLs) into the app's `build/integrity`, in
@@ -16,8 +16,7 @@
 //! runs. Not covered: the exe itself, which holds the list (code signing is for that), and the writable root.
 //!
 //! History:
-//! - CREATED 2026-11-28 from the user's request "we can save the signature into the rust shell. then on startup
-//!   before requesting the dll we can hash it" (`the plan` E9).
+//! - CREATED 2026-11-28: the build's list of files and hashes, checked before PHP is loaded.
 //! - CHANGES 2026-11-28: DLLs in the install dir itself are checked too (`noirapi.dll` moved next to the exe).
 
 use std::collections::HashSet;

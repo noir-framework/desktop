@@ -1,5 +1,5 @@
 //! The embedded PHP without a window: starts it the way the shell does and times requests. For checking a build on
-//! Windows from WSL (`the plan` E1, E8):
+//! Windows from WSL:
 //!
 //! ```text
 //! probe.exe <install dir> <data dir> <config> [--threads N] [--script FILE] [--setting k=v]... [--env K=V]...

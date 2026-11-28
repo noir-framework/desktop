@@ -20,10 +20,9 @@
  * Reference: PHP's own sapi/embed/php_embed.c and sapi/cli/php_cli_server.c (8.5.13), and FrankenPHP's frankenphp.c.
  *
  * History:
- * - CREATED 2026-11-28 for the plan step E1 (PHP inside the shell): the user's request "embed the php into the rust
- *   shell, and we dont need to have external php -S process".
+ * - CREATED 2026-11-28: PHP inside the shell, replacing a php -S child process.
  * - CHANGES 2026-11-28: moved into noirapi.dll (crates/noirapi-php), so the exe no longer imports php8ts.dll and the
- *   shell can check PHP's files before anything of PHP is loaded (the user's "ok build the noirapi.dll").
+ *   shell can check PHP's files before anything of PHP is loaded.
  */
 
 #include <php.h>

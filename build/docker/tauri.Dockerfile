@@ -4,8 +4,8 @@
 #
 #   docker build -t noirapi-desktop-tauri:2.12.6-embed -f build/docker/tauri.Dockerfile build/docker
 #
-# Every version is pinned; bump them together and rebuild. The first layers are an earlier app's desktop/docker/
-# tauri.Dockerfile, byte for byte, so Docker reuses that image's layers; the gate's tools come after them.
+# Every version is pinned; bump them together and rebuild. The build layers come first and the gate's tools after
+# them, so a change to the tools does not rebuild the toolchain.
 # trixie, not bookworm: Tauri's NSIS template includes Win\RestartManager.nsh, which bookworm's NSIS 3.08 lacks
 # (trixie has NSIS 3.11)
 FROM rust:1.99.1-slim-trixie
@@ -50,7 +50,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends git \
  && rm -rf /var/lib/apt/lists/*
 
-# PHP inside the shell (the plan E1; crates/noirapi-shell-php/build.rs): for Windows, the official thread-safe build's
+# PHP inside the shell (crates/noirapi-php/build.rs): for Windows, the official thread-safe build's
 # devel pack (headers, php8ts.lib), pinned by its sha256 from https://downloads.php.net/~windows/releases/releases.json
 # and bumped with build/docker/php.Dockerfile; for the Linux tests, Debian's NTS libphp and headers
 ARG PHP_WIN_VERSION=8.5.13

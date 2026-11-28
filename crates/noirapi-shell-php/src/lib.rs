@@ -11,15 +11,11 @@
 //! puts it in a window.
 //!
 //! History:
-//! - CREATED 2026-11-27 from an earlier app's `desktop/src-tauri/src/lib.rs` (the PHP half), for the common shell
-//!   (`the plan`, step S0). Changes against that file: app names, env names and settings come from the app
-//!   (`ServerOptions`, since gone); the port lock moved from the app's PHP into the shared router
-//!   (`NOIRAPI_DESKTOP_TOKEN`, since gone); the clean-up of an earlier app's pre-phar `app\` folders is not carried over
-//!   (app-specific legacy).
-//! - CHANGES 2026-11-28: PHP inside the shell ([`embed`], `the plan` E1) instead of a `php -S` child process; the files
-//!   PHP hands over ([`files`], E4); the `php -S` runtime (`server.rs`, its gate and Job Object) deleted after the
-//!   Windows check (E8), its settings kept in [`settings`]; the installed files checked before PHP is loaded
-//!   ([`integrity`], E9), PHP in `noirapi.dll` instead of linked into the exe.
+//! - CREATED 2026-11-27: the PHP half of the shell (a `php -S` child process behind a port and a cookie gate); app
+//!   names, env names and settings come from the app.
+//! - CHANGES 2026-11-28: PHP inside the shell ([`embed`]) instead of a `php -S` child process; the files PHP hands over
+//!   ([`files`]); the `php -S` runtime removed, its settings kept in [`settings`]; the installed files checked before
+//!   PHP is loaded ([`integrity`]), PHP in `noirapi.dll` instead of linked into the exe.
 
 pub mod data;
 pub mod embed;

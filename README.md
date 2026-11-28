@@ -1,13 +1,21 @@
 # noirapi-desktop
 
-The common Windows desktop shell of noirapi apps. It plays the part for the shell that `noirapi/framework` plays
-for PHP: each app adds its settings, plugins and icons, and nothing else. The plan and its decisions are in
-[the plan](the plan). Status: **steps E1–E10 done (2026-11-28)**: PHP runs inside the shell (no `php -S`, no port),
-the window reaches it through a custom URI scheme, and the shell sends the files PHP hands over; checked on Windows
-with myapp, then the `php -S` code was deleted. Every launch checks the installed files against hashes compiled into the
-exe before PHP is loaded (through `noirapi.dll`, the shell's native library next to the exe), and the window appears
-only once the loading page's spinner is drawn.
-an earlier app's move: [the migration notes](the migration notes).
+A Windows desktop shell for [noirapi](https://github.com/noir-framework/framework) apps: the app's PHP, sealed in one
+signed `app.phar`, runs **inside the shell's own process** (an embedded PHP 8.5, thread-safe, a few request threads)
+and is shown in a WebView2 window through a custom URI scheme, so there is no `php -S`, no TCP port and nothing else on
+the PC can reach the app. It plays the part for the desktop that `noirapi/framework` plays for PHP: each app adds its
+settings and icons, and nothing else.
+
+- **Sealed**: every launch checks `app.phar`, the shell's `noirapi.dll` and the PHP runtime against SHA-256 hashes
+  compiled into the exe, before any of PHP is loaded, and holds those files so nothing can swap them while it runs.
+- **No white flash**: the window goes on screen only once the loading page's spinner is drawn.
+- **Files**: PHP hands a file to the shell (`X-Noirapi-File`, noirapi's `Response::sendFile()`), which sends it with
+  `Range` and `ETag`; documents open in app windows with WebView2's PDF viewer; files dragged from Explorer reach the
+  page.
+- **Built on Linux**: Docker images cross-compile the Windows installer (Tauri 2, cargo-xwin, NSIS); the publisher is
+  the app's, set at build time.
+
+Status: **0.1.0** (2026-11-28), Windows x64 only. See [CHANGELOG.md](CHANGELOG.md).
 
 ## How an app uses it
 
@@ -16,7 +24,7 @@ An app's repo, a sibling of this one (e.g. `~/src/myapp`), holds a `desktop/` fo
 ```text
 desktop/
   desktop.conf                 what to stage and how: APP_ROOT, STAGE_PATHS, CONFIG_NAME, PHP_EXTENSIONS, BIN_NAME,
-                               PRE_STAGE / POST_STAGE hooks (see examples/hello/desktop.conf)
+                               PUBLISHER (and COPYRIGHT), PRE_STAGE / POST_STAGE hooks (see examples/hello/desktop.conf)
   src-tauri/                   the app's Tauri crate: main.rs (a ShellConfig), tauri.conf.json, capabilities/, Cargo.lock
   templates/<config>.neon.tpl  the app's desktop config (optional), prebuilt into the archive
   templates/router.app.php     the app's router rules (optional), e.g. an SPA's history fallback
@@ -70,7 +78,7 @@ Its `Cargo.toml` takes `noirapi-shell = { path = "../../../noirapi-desktop/crate
 
 "Checked": its SHA-256 is in `build/integrity`, compiled into the exe (`.sealed(include_str!("../../build/integrity"))`);
 a launch stops before PHP is loaded if one is missing or changed, if `php\` holds a file not on the list, or if a DLL
-next to the exe is not on the list. an app's installer (2026-11-28): 20 files, ~83 MB, 18 of them checked.
+next to the exe is not on the list. A typical app's installer: ~20 files, ~80 MB, all but the two exes checked.
 
 ## Commands
 
@@ -78,14 +86,20 @@ next to the exe is not on the list. an app's installer (2026-11-28): 20 files, ~
 build/scripts/gate.sh                      # the Rust gate (Docker): fmt, clippy Linux + Windows, tests, deny, machete
 build/scripts/gate.sh --outdated           # also cargo outdated (when Cargo.toml / Cargo.lock change)
 build/scripts/build.sh examples/hello      # the example's installer -> examples/hello/dist/
-build/scripts/build.sh ../myapp/desktop       # an app's installer -> ../myapp/desktop/dist/
+build/scripts/build.sh ../myapp/desktop    # an app's installer -> ../myapp/desktop/dist/
 SKIP_STAGE=1 build/scripts/build.sh <dir>  # only recompile the shell
 UNSEALED=1 build/scripts/build.sh <dir>    # an exe that does not check its files (the dev loop's)
 TAURI_CONFIG='{"identifier":"com.x.test"}' build/scripts/build.sh <dir>  # a test build with its own data folder
 build/scripts/build.sh <dir> --rebuild     # rebuild the Docker images too
+PUBLISHER="Acme Ltd" build/scripts/build.sh <dir>  # another publisher for this build (default: desktop.conf's)
 build/scripts/dev-deploy.sh ../myapp/desktop  # dev loop on this PC's Windows: new app.phar into the installed app, restart
 build/scripts/dev-deploy.sh <dir> --shell  # ... also the exe (unsealed) and php\ (after a shell change); --no-build: deploy as is
 ```
+
+**The publisher** (the installer, the exe's company and copyright details, the uninstall entry) is the app's, never
+the shell's: `PUBLISHER=` in the app's `desktop.conf`, or `PUBLISHER=…` in the environment for one build (it wins);
+`COPYRIGHT` likewise, default `Copyright © <year> <publisher>`. A build without a publisher stops. Put no `publisher` in
+`tauri.conf.json`: `build.sh` passes both to Tauri (`TAURI_CONFIG`, under a `TAURI_CONFIG` of your own).
 
 An installer's exe checks its files, so the plain `dev-deploy.sh` (a new `app.phar` only) needs an unsealed exe: run
 `--shell` once first.
@@ -128,7 +142,7 @@ its `PRE_STAGE` such as an npm build, the phar) runs in one too (`build/docker/s
    the app runs, hashed (SHA-256) and compared; a file in `php\`, or a DLL next to the exe, that is not on the list is
    refused too (Windows would find such a DLL first). One that is missing,
    changed or extra stops the launch with "<app>'s files have been changed or damaged … Reinstall <app>", before any
-   of PHP is loaded. ~75 ms for an app's 18 files (the first start after installing takes longer: Windows Defender scans
+   of PHP is loaded. ~75 ms for 18 files (the first start after installing takes longer: Windows Defender scans
    the new files then, which it would do when PHP loads them anyway).
 3. It starts PHP **inside its own process** on a thread of its own: `php\php8ts.dll` and then `noirapi.dll` (next to
    the exe), each loaded by its full path, so `noirapi.dll`'s import is that `php8ts.dll`; every `-d` setting as before (no php.ini), the extensions in `php\ext\` (their DLLs found through `php\`,
@@ -145,14 +159,14 @@ its `PRE_STAGE` such as an npm build, the phar) runs in one too (`build/docker/s
    `send_file: {header: X-Noirapi-File}`) is answered by the shell from that file, if it is under `data\` or `temp\`:
    `Range` (206/416), `ETag`/`If-None-Match` (304), PHP's other headers kept.
 
-**Measured on Windows (2026-11-28, an app's 29.6 MB `app.phar`):** PHP starts in ~30 ms; a request costs the app's own
+**Measured on Windows (2026-11-28, a 29.6 MB `app.phar`):** PHP starts in ~30 ms; a request costs the app's own
 time plus ~31 ms for PHP to open and verify the signed archive (`file_exists('phar://…')` alone takes that; the same
 cost as under `php -S`; `phar.cache_list` does not help: its cache flag is per thread in a thread-safe build). Four
 threads run four requests at once. A 3 MB file handed over by `X-Noirapi-File` comes back in ~2 ms.
 
 ## In the window
 
-What every app gets, each part switchable in `ShellConfig` (`crates/noirapi-shell/src/webview.rs`; from an earlier app):
+What every app gets, each part switchable in `ShellConfig` (`crates/noirapi-shell/src/webview.rs`):
 
 | What | How | Switch |
 | --- | --- | --- |
@@ -168,7 +182,7 @@ writes it to `<NOIRAPI_DATA>\data\ui-theme` whenever the user signs in or change
 or `auto` (anything else counts as auto, which follows Windows). The window theme also sets WebView2's
 `prefers-color-scheme`, which the loading page and an app's auto mode follow.
 
-**Left to the app** (web side; an earlier app has them):
+**Left to the app** (web side):
 - Page changes that fade in: `@view-transition { navigation: auto }`. Fade in only the new page: a cross-fade shows
   WebView2's white canvas halfway.
 - Speculation rules that prefetch on hover.
@@ -182,4 +196,9 @@ fallback is adding `OverscrollHistoryNavigation` to the disabled features in `we
 ## Credits
 
 The shell's structure (Rust library + thin `main.rs`, PHP started by the shell) is adapted from
-[tauri-php](https://github.com/mucan54/tauri-php) by Mucan (MIT), by way of an earlier app's desktop shell. See `NOTICE`.
+[tauri-php](https://github.com/mucan54/tauri-php) by Mucan (MIT). See `NOTICE`.
+
+## License
+
+MIT, see [LICENSE](LICENSE). Third-party notices: [NOTICE](NOTICE). PHP for Windows, which an app's installer ships in
+`php\`, is under the PHP License (`php\license.txt`).

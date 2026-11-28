@@ -1,5 +1,5 @@
-# The common desktop shell for noirapi apps (the plan). Apps depend on crates/noirapi-shell; their own Tauri crate
-# (main.rs, tauri.conf.json, icons) stays in the app's repo, e.g. myapp/desktop/src-tauri.
+# The common desktop shell for noirapi apps. Apps depend on crates/noirapi-shell; their own Tauri crate (main.rs,
+# tauri.conf.json, icons) stays in the app's repo, e.g. myapp/desktop/src-tauri.
 [workspace]
 resolver = "3"
 members = ["crates/noirapi-shell", "crates/noirapi-shell-php", "crates/noirapi-php", "examples/hello/src-tauri"]
@@ -10,6 +10,7 @@ edition = "2024"
 rust-version = "1.85"
 authors = ["deba12"]
 license = "MIT"
+repository = "https://github.com/noir-framework/desktop"
 publish = false
 
 # Pinned: Tauri's crates and its CLI (build/docker/tauri.Dockerfile) move together.

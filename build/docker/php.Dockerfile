@@ -2,7 +2,7 @@
 #
 # Compiling PHP for Windows needs Microsoft's compiler (MSVC) and the PHP SDK on Windows, which a Linux container
 # cannot run. This image *assembles* the official build from windows.php.net instead: it downloads the pinned
-# **thread-safe** x64 zip (PHP runs inside the shell on several threads: the plan E1), checks its sha256 (from
+# **thread-safe** x64 zip (PHP runs inside the shell on several threads), checks its sha256 (from
 # https://downloads.php.net/~windows/releases/releases.json) and keeps the whole build in /opt/php-full. Running it
 # copies php8ts.dll and the extensions an app asks for
 # (EXTENSIONS, with the DLLs they load) to /out:
@@ -17,7 +17,6 @@
 # shell passes every setting. The VS17 build needs the Visual C++ 2015-2022 runtime (vcruntime140.dll,
 # vcruntime140_1.dll, msvcp140.dll), present on current Windows 10/11.
 #
-# Adapted from an earlier app's desktop/docker/php.Dockerfile (2026-11-27), which kept a fixed set of four extensions.
 # 2026-11-28: the thread-safe build instead of NTS, for PHP inside the shell.
 FROM debian:bookworm-20261123-slim
 

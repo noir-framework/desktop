@@ -18,8 +18,8 @@
 # Composer path repository (../noirapi, symlinked in the dev checkout): it is then mirrored (COMPOSER_MIRROR_PATH_REPOS=1)
 # so the bundle holds real files, without that repo's .git or vendor/.
 #
-# From an earlier app's desktop/scripts/stage-app.sh (2026-11-27): what is staged, the config and the hooks now come from
-# desktop.conf; an earlier app's mPDF font trimming becomes its POST_STAGE hook.
+# What is staged, the config and the hooks come from desktop.conf (e.g. trimming an app's PDF fonts is a POST_STAGE
+# hook).
 set -euo pipefail
 
 SHELL_REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -83,7 +83,7 @@ if [ -f "$OUT/composer.json" ]; then
     test -f "$OUT/vendor/autoload.php" || { echo "composer install failed" >&2; exit 1; }
 
     # a mirrored framework repo brings its own dev tree along. vendor/noirapi/framework MUST be a real directory
-    # inside $OUT before anything is deleted in it: in a dev checkout it can be a symlink to ~/src/noirapi, and an
+    # inside $OUT before anything is deleted in it: in a dev checkout it can be a symlink to a noirapi checkout, and an
     # rm -rf through that symlink once wiped the framework repo's .git, tests/ and vendor/.
     FW="$OUT/vendor/noirapi/framework"
     if [ -e "$FW" ]; then

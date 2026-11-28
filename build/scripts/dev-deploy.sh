@@ -13,8 +13,7 @@
 # uninstaller). DEV_INSTALL_DIR overrides the install folder. An installer's exe checks its files (build.sh,
 # integrity): after the plain mode it refuses the new app.phar, so run --shell once first.
 #
-# From an earlier app's desktop/dev-deploy.sh (2026-11-27): the exe and product names come from the app's desktop.conf
-# (BIN_NAME) and tauri.conf.json (productName).
+# The exe and product names come from the app's desktop.conf (BIN_NAME) and tauri.conf.json (productName).
 set -euo pipefail
 
 SHELL_REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -60,7 +59,7 @@ echo "== replacing files in $INSTALL"
 cp "$DESKTOP/build/app.phar" "$INSTALL/app.phar"
 if [ "$MODE" = "--shell" ]; then
     cp "$DESKTOP/dist/unpacked/$EXE" "$INSTALL/$EXE"
-    rm -f "$INSTALL/php8ts.dll" # a layout of 2026-11-28 morning
+    rm -f "$INSTALL/php8ts.dll" # an earlier layout
     cp "$DESKTOP/build/noirapi.dll" "$INSTALL/noirapi.dll"
     rm -rf "$INSTALL/php" && cp -r "$DESKTOP/build/php-win" "$INSTALL/php"
 fi
