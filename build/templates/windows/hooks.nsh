@@ -1,13 +1,83 @@
 ; Hooks of Tauri's NSIS installer (tauri.conf.json: bundle.windows.nsis.installerHooks), shared by every noirapi
-; desktop app; build/scripts/build.sh copies it to the app's build/windows/.
+; desktop app; build/scripts/build.sh copies it to the app's build/windows/ and points Tauri at it.
 ;
-; The installer copies its own files but never removes those an older version left in the install folder, e.g. php\
-; DLLs the new PHP no longer has. So php\ is cleared before the new files are copied, and on uninstall. Only where
-; this app is already installed (its exe, MAINBINARYNAME, is there): a folder chosen for a first install may hold
-; someone else's php\. The app's data is elsewhere (%LOCALAPPDATA%\<identifier>) and is never touched.
+; 1. Microsoft Edge WebView2 (NOIRAPI_WEBVIEW2): the window needs it. The installer looks for it in the registry and,
+;    when it is missing, downloads Microsoft's setup (the Evergreen Bootstrapper) and runs it, for this user only, so
+;    no admin rights are needed. Every install and update does this check; with WebView2 there it is one registry read.
+;    build.sh sets Tauri's own WebView2 step to "skip" (webviewInstallMode), because that step:
+;    - downloads with the NSISdl plugin, which on a Linux build host is Debian's: plain sockets, no HTTPS, while
+;      Microsoft's link is https; Windows' own downloader (urlmon, through the System plugin) handles HTTPS;
+;    - takes a version of 0.0.0.0 for installed: it is what the registry keeps after WebView2 was removed.
+;    If WebView2 cannot be installed (no internet), the person may retry, or cancel the installation.
 ;
-; php8ts.dll next to the exe (an earlier layout) is removed too: the shell refuses a DLL in the install folder that is
-; not part of its build (noirapi.dll, the shell's own, is; the installer replaces it).
+; 2. Old files (NOIRAPI_REMOVE_OLD_FILES): the installer copies its own files but never removes those an older version
+;    left in the install folder, e.g. php\ DLLs the new PHP no longer has. So php\ is cleared before the new files are
+;    copied, and on uninstall. Only where this app is already installed (its exe, MAINBINARYNAME, is there): a folder
+;    chosen for a first install may hold someone else's php\. The app's data is elsewhere (%LOCALAPPDATA%\<identifier>)
+;    and is never touched. php8ts.dll next to the exe (an earlier layout) is removed too: the shell refuses a DLL in the
+;    install folder that is not part of its build (noirapi.dll, the shell's own, is; the installer replaces it).
+;
+; 3. Long paths in the app data (NOIRAPI_REMOVE_APP_DATA): OPcache's file cache (temp\opcache) names its files after the
+;    full path of each script inside app.phar, so they run past Windows' 260 characters. Tauri's uninstaller removes
+;    the app data (when "delete the application data" is ticked) with RmDir /r, which stops at that limit and leaves
+;    the tree behind. So after it, the folder is removed again with rd and the \\?\ prefix, which has no such limit.
+;
+; An app with installer hooks of its own copies this file and adds to it: Tauri takes one hooks file.
+
+; WebView2's id in the registry (Microsoft's, the same everywhere); a test may define another one first
+!ifndef NOIRAPI_WEBVIEW2_GUID
+  !define NOIRAPI_WEBVIEW2_GUID "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+!endif
+!define NOIRAPI_WEBVIEW2_SETUP "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
+
+; WebView2's version into $R0 ("" when it is not installed): for all users (64-bit Windows keeps it under WOW6432Node),
+; else for this user. 0.0.0.0 is what an uninstall leaves behind.
+!macro NOIRAPI_WEBVIEW2_VERSION
+  ReadRegStr $R0 HKLM "SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\${NOIRAPI_WEBVIEW2_GUID}" "pv"
+  ${If} $R0 == ""
+  ${OrIf} $R0 == "0.0.0.0"
+    ReadRegStr $R0 HKLM "SOFTWARE\Microsoft\EdgeUpdate\Clients\${NOIRAPI_WEBVIEW2_GUID}" "pv"
+  ${EndIf}
+  ${If} $R0 == ""
+  ${OrIf} $R0 == "0.0.0.0"
+    ReadRegStr $R0 HKCU "SOFTWARE\Microsoft\EdgeUpdate\Clients\${NOIRAPI_WEBVIEW2_GUID}" "pv"
+  ${EndIf}
+  ${If} $R0 == "0.0.0.0"
+    StrCpy $R0 ""
+  ${EndIf}
+!macroend
+
+!macro NOIRAPI_WEBVIEW2
+  Push $0
+  Push $1
+  Push $R0
+  !insertmacro NOIRAPI_WEBVIEW2_VERSION
+  ${If} $R0 == ""
+    noirapi_webview2_retry:
+    DetailPrint "Downloading Microsoft Edge WebView2..."
+    Delete "$TEMP\MicrosoftEdgeWebview2Setup.exe"
+    ; Windows' own downloader: HTTPS and the PC's proxy settings; "0" = downloaded
+    System::Call 'urlmon::URLDownloadToFileW(p 0, w "${NOIRAPI_WEBVIEW2_SETUP}", w "$TEMP\MicrosoftEdgeWebview2Setup.exe", i 0, p 0) i .r0'
+    ${If} $0 == "0"
+      DetailPrint "Installing Microsoft Edge WebView2..."
+      ExecWait '"$TEMP\MicrosoftEdgeWebview2Setup.exe" /silent /install' $1
+      Delete "$TEMP\MicrosoftEdgeWebview2Setup.exe"
+      DetailPrint "Microsoft Edge WebView2 setup finished: $1"
+    ${Else}
+      DetailPrint "Microsoft Edge WebView2 could not be downloaded: $0"
+    ${EndIf}
+    ; installed is what the registry says now, whatever the setup's exit code
+    !insertmacro NOIRAPI_WEBVIEW2_VERSION
+    ${If} $R0 == ""
+      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "${PRODUCTNAME} needs Microsoft Edge WebView2, and it could not be installed.$\r$\n$\r$\nCheck the internet connection, then choose Retry. Cancel stops the installation." /SD IDCANCEL IDRETRY noirapi_webview2_retry
+      Abort "Microsoft Edge WebView2 could not be installed."
+    ${EndIf}
+  ${EndIf}
+  DetailPrint "Microsoft Edge WebView2 $R0"
+  Pop $R0
+  Pop $1
+  Pop $0
+!macroend
 
 !macro NOIRAPI_REMOVE_OLD_FILES
   ${If} $INSTDIR != ""
@@ -20,9 +90,25 @@
 !macroend
 
 !macro NSIS_HOOK_PREINSTALL
+  !insertmacro NOIRAPI_WEBVIEW2
   !insertmacro NOIRAPI_REMOVE_OLD_FILES
+!macroend
+
+; After Tauri's own removal of the app data, on the same condition (the box ticked, not an update): what RmDir /r
+; could not reach (paths over 260 characters) goes with rd and the \\?\ prefix.
+!macro NOIRAPI_REMOVE_APP_DATA
+  ${If} $DeleteAppDataCheckboxState = 1
+  ${AndIf} $UpdateMode <> 1
+  ${AndIf} ${FileExists} "$LOCALAPPDATA\${BUNDLEID}\*.*"
+    nsExec::Exec '"$SYSDIR\cmd.exe" /c rd /s /q "\\?\$LOCALAPPDATA\${BUNDLEID}"'
+    Pop $0
+  ${EndIf}
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
   !insertmacro NOIRAPI_REMOVE_OLD_FILES
+!macroend
+
+!macro NSIS_HOOK_POSTUNINSTALL
+  !insertmacro NOIRAPI_REMOVE_APP_DATA
 !macroend

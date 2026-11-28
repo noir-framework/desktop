@@ -1,0 +1,165 @@
+# Notes from Linux
+
+What running the shell on Linux turned up, measured on 2026-11-28 in WSL2 (WSLg, Debian 13's WebKitGTK 2.54.3,
+Debian's PHP 8.4 `libphp`, run in the `noirapi-desktop-tauri` image with `/tmp/.X11-unix` and `/mnt/wslg` mounted). A
+throwaway app on the shell walked itself through cookies, forms, uploads, redirects, a download and a PDF and logged
+each result to `php.log`. Each finding is the reason for something in the code.
+
+## The custom scheme cannot carry a web app on WebKitGTK
+
+With the app's pages on `app://localhost` (the custom scheme, as on Windows):
+
+- **No cookies.** Neither PHP's `Set-Cookie` nor `document.cookie` from a script is kept: the next request has none,
+  and `document.cookie` reads back empty. A sign-in cannot stick.
+- **No redirects.** A `303` from PHP after a POST shows its empty body; `Location` is ignored.
+- **A crash on uploads.** A request body that holds a file (a multipart form with a file, or `fetch` with a
+  `FormData` holding a `File`) crashes the app: SIGSEGV in `webkit_uri_scheme_request_get_http_body` (gdb backtrace),
+  inside WebKitGTK. Text bodies (url-encoded forms, JSON) arrive intact; the same file sent as bytes
+  (`Uint8Array`) arrives as a normal `$_FILES` upload.
+
+So on Linux the window talks plain HTTP to the shell on `127.0.0.1` (`crates/noirapi-shell/src/loopback.rs`): the
+app's port (from its identifier, so the origin and its localStorage stay the same between starts; any free port if it
+is taken), a token made at each start and set as an `HttpOnly`, `SameSite=Lax` cookie by the window's first page
+(`/__noirapi/enter`), 403 without it, 421 for another `Host`. `SameSite=Strict` did not work: the first navigation
+comes from the loading page (`tauri://localhost`, another site), and a Strict cookie set on it is not sent on its
+redirect, so the window itself got 403.
+
+Over loopback everything above works: session and persistent cookies (the persistent one and localStorage survive a
+restart), `303` after POST, multipart forms with files, `fetch` with `FormData`, and a PDF in the window.
+
+## What else differs
+
+- **WebKitGTK 2.54 has a PDF viewer** (pdf.js: zoom, print, save): a PDF opens in the window as with WebView2. Older
+  WebKitGTK versions (older distros) may not have it.
+- **Where the app's files are.** Tauri's resource dir for a release build is `/usr/lib/<productName>/`, where a .deb
+  installs them, not the exe's folder: the spike's files had to be mounted there.
+- **Debian's `libphp` has no `phar`** (Debian builds it as `phar.so`), and it is NTS, so one request thread. php.net
+  publishes no Linux binaries (only the source, with its SHA-256; the official builds are Windows'), so
+  `build/docker/php-linux.Dockerfile` compiles the pinned release: ZTS, embed SAPI as `libphp.so` (soname
+  `libphp.so`), the same built-ins as Windows' `php8ts.dll`, the rest as `<name>.so` for an app's `EXTENSIONS`.
+  `php-linux-pick.sh` copies `libphp.so`, those extensions and every library they load except the C runtime (found
+  with `ldd`) into `php/`, `php/ext/`, `php/lib/`, stripped, with rpaths into `php/lib` (`$ORIGIN`): nothing comes
+  from the distribution. The shell preloads `php/libphp.so` by its full path, so the bridge's `libphp.so` is that one
+  (glibc matches a loaded library by its soname). `crates/noirapi-php` compiles against that build's headers
+  (`PHP_CONFIG=/opt/php/bin/php-config`). Checked in WSLg: PHP 8.5.13 ZTS, 4 request threads, `app.phar` without a
+  separate `phar.so`, everything below still working. Sizes: `libphp.so` 13 MB; with `intl` (ICU) the `php/` folder
+  is ~60 MB, ~20 MB without it.
+- **Downloads.** wry saves to `dirs::download_dir()`, the desktop's XDG folder (`~/.config/user-dirs.dirs`); without
+  one it fell back to the current directory, the read-only install folder, and the download was lost. The shell picks
+  the folder itself on Linux (the XDG one, else `~/Downloads` or `~/Documents`, made if missing) and shows the file
+  with the desktop's file manager (D-Bus `org.freedesktop.FileManager1.ShowItems`, else `xdg-open` on its folder).
+- **WebKitGTK 2.50 (Debian 12) has the PDF viewer too**: a real app's PDF (sent by the shell from
+  `X-Noirapi-File`) opened in a document window with zoom, print and save.
+- **The installed files are checked on Linux too** (`ShellConfig::sealed`): 52 files in ~110 ms. Linux has no share
+  modes, so nothing holds them shut while the app runs; a .deb's files are root's anyway.
+- **`secret.key`** is a plain file with mode 0600 on Linux (no DPAPI). The user decided against the desktop keyring
+  (libsecret: not always running, not in WSL) on 2026-11-28.
+- **Extensions apps need on Linux that Windows lacks:** `posix` is built into our PHP (noirapi calls
+  `posix_isatty()`); `gmp` and `soap` exist as extensions. Staging turns Composer's platform check off, so an
+  extension in `composer.json` that no code calls is not needed at runtime.
+- **Message boxes** (`alert.rs`) only go to stderr on Linux so far: a desktop user sees none of them.
+- WebKitGTK under WSLg drew the loading page, the app and the PDF viewer without `WEBKIT_DISABLE_DMABUF_RENDERER`.
+
+## The app's Windows address on Linux
+
+An app may name its own pages by the Windows address, `http://app.localhost/...`: an app may send
+`redirect_uri=http://app.localhost/remote/callback` to its hosted sign-in, registered once for both systems. On Linux
+nothing serves `app.localhost` (it would reach whatever listens on port 80), so the shell sends a navigation or a new
+window to `http://app.localhost/<path>` to the same path on the loopback origin (`webview::on_loopback`). The app and
+its OAuth client need no Linux variant: the sign-in's round trip came back to PHP and nothing reached nginx.
+
+## Building a .deb
+
+`build/scripts/build-linux.sh <app desktop dir>`, in Docker, compiled on Debian 12 (`tauri-linux.Dockerfile`,
+glibc 2.36; PHP from `php-linux.Dockerfile`, also Debian 12):
+
+1. `app.phar` by `build.sh`'s own staging (`STAGE_ONLY=1`: the app's `PRE_STAGE`, Composer, prebuild);
+2. `build/php-linux`: `libphp.so`, `PHP_EXTENSIONS` and their libraries;
+3. the app's icons from `assets/icon-source.png` when it has none (they are generated, not committed);
+4. `libnoirapi.so` against that PHP, the integrity list with Linux names (`php-linux/` → `php/`);
+5. `cargo tauri build --bundles deb` with a JSON merge patch over `tauri.conf.json`: the Windows resources set to
+   `null` (removed), the Linux ones added, the publisher and copyright. The .deb puts the exe in `/usr/bin`, the files
+   in `/usr/lib/<productName>/`, a menu entry and icons; it depends on `libwebkit2gtk-4.1-0` and `libgtk-3-0`.
+
+Tauri names the package kebab-case of `productName` ("MyApp" → `my-app`) and has no setting for it
+(tauri-bundler 2.10.6, `debian.rs`: `heck::AsKebabCase(settings.product_name())`; `DebConfig` has no name field).
+`productName` must stay (the install folder the exe looks in, the menu entry, the Windows installer), so an app sets
+`DEB_PACKAGE=<name>` in `desktop.conf` and the finished package's control file is rewritten (`dpkg-deb -R`, then
+`--root-owner-group -Zxz -b`). `dist/` keeps only the newest .deb. Unlike `build.sh`, `build-linux.sh` does not copy
+the resolved `Cargo.lock` back into the app.
+
+Two packages that own the same `/usr/bin/<exe>` cannot both be installed: renaming a package that is already
+installed somewhere means removing the old one first (`apt remove <old>`), or `Replaces`/`Conflicts` in the control
+file once a package has really shipped.
+
+## Tested with a real app (2026-11-28)
+
+A real app on the shell, with a hosted sign-in (remote pages, OAuth) and uploads, built as above against its
+development server, installed with `apt` in clean `debian:12` containers and run through WSLg:
+
+- install (45 MB .deb, 36 MB once repacked with xz), start, integrity 52 files in ~0.1 s, PHP 8.5 with 4 threads;
+- the hosted sign-in in the window: login, the approval page, the OAuth callback back on loopback, token and profile,
+  the app's single-page admin;
+- records created in the local SQLite; a PDF uploaded through the GTK file picker (201 in 31 ms, stored under
+  `data/storage/`); the PDF in a document window;
+- an upgrade in place on the same data folder: the new build applied the app's new migrations at its first start,
+  the data was kept, the app's new triggers fired on an edit; still signed in;
+- the package renamed with `DEB_PACKAGE` (installed after removing the old name).
+
+Not tested: other distros, a real desktop session.
+
+## Running a Linux build in WSL2
+
+The window shows on the Windows desktop through WSLg. From the build image, as the WSL user:
+
+```sh
+docker run --rm --user "$(id -u):$(id -g)" \
+    -v <out>:"/usr/lib/<productName>":ro -v <home>:/home/app -e HOME=/home/app \
+    -v /tmp/.X11-unix:/tmp/.X11-unix -v /mnt/wslg:/mnt/wslg -e DISPLAY=:0 -e WAYLAND_DISPLAY=wayland-0 \
+    -e XDG_RUNTIME_DIR=/mnt/wslg/runtime-dir noirapi-desktop-tauri:2.12.6-embed "/usr/lib/<productName>/<bin>"
+```
+
+`GDK_BACKEND=x11` makes the window an X11 one, which `xdotool` and ImageMagick's `import -window` can find and
+capture. To test a package as a user gets it: a `debian:12` image with WebKitGTK, `xdotool`, ImageMagick and `curl`,
+`apt-get install ./<app>.deb` as root, then the app as a user with the WSL user's id (`runuser -u`), and
+`--network host` when the app signs in to a development server on WSL's `localhost`.
+
+Driving WebKitGTK there (it has no DevTools port like WebView2; `php.log` and screenshots show what happened):
+
+- a click is lost unless the pointer moves onto the target and rests there ~0.4 s before `mousedown`/`mouseup`;
+- typing goes nowhere until the field is clicked;
+- the GTK file picker is a window of its own ("Select Files"): `ctrl+l`, the full path, `Return`. A real desktop (GNOME, KDE; Wayland on real hardware) is still needed for the file manager, the keyring,
+scaling and installing the package.
+
+## Which distros a build runs on, and how to test them
+
+glibc is backward compatible: a binary built against an older glibc runs on every newer one, never the other way
+round. Tauri 2 also needs WebKitGTK 4.1 from the distribution (not bundled in a .deb or .rpm). So the oldest base a
+build is compiled on decides where it runs (2026-11-28):
+
+| Compiled on | glibc | Runs on |
+|---|---|---|
+| Debian 13 (the gate image) | 2.41 | Debian 13, Ubuntu 25.04+, Arch, current Fedora only |
+| Debian 12 | 2.36 | Debian 12–13, Ubuntu 23.04+, Fedora, Arch, RHEL/Alma/Rocky 10 |
+| Ubuntu 22.04 | 2.35 | the above and Ubuntu 22.04, Mint 21 |
+| Debian 11 / Ubuntu 20.04 | 2.31 | cannot build: no WebKitGTK 4.1 |
+
+RHEL/Alma/Rocky 9 (glibc 2.34) would need an even older base, and whether they have WebKitGTK 4.1 is unchecked.
+Formats: .deb (Debian, Ubuntu, Mint, Pop!_OS), .rpm (Fedora, RHEL clones, openSUSE), AppImage (any distro, bundles
+WebKitGTK, 80–100 MB, needs FUSE 2: `libfuse2` is not installed by default on Ubuntu 22.04+), Flatpak later. Arch: the
+AppImage or an AUR `-bin` package that unpacks the .deb. An older distro has an older WebKitGTK (the PDF viewer may be
+missing), so each app is checked on the oldest supported one.
+
+The first Linux build is compiled on Debian 12 (a Debian 12 WSL can run it at once); Ubuntu 22.04
+is the next base, for Ubuntu 22.04 and Mint 21 too. Testing without
+those systems: a Docker matrix under WSLg (one official image per distro: install the package with its own tool, start
+the app, run a self-test, screenshots) for every build, and a real desktop (Hyper-V Quick Create Ubuntu, or VirtualBox
+with Ubuntu/Fedora ISOs) once before a release, for the file manager, keyring, Wayland and scaling.
+
+## Still to do for a Linux release
+
+- Compile on Ubuntu 22.04 (both images) for the widest reach; .rpm and AppImage from the same build.
+- The Docker test matrix (Ubuntu 22.04/24.04, Debian 12/13, Fedora, Rocky 10, Arch): install, start, self-test.
+- Message boxes as GTK dialogs (`alert.rs`).
+- One check on a real desktop (Hyper-V or VirtualBox Ubuntu) before the first release: file manager, Wayland,
+  scaling.

@@ -1,7 +1,7 @@
 //! The PHP side of the noirapi desktop shell.
 //!
 //! An app ships `noirapi.dll` next to its exe (the shell's native library, `crates/noirapi-php`: for now the SAPI),
-//! `php\` (the official thread-safe build: `php8ts.dll`, its DLLs, `ext\`) and one signed, prebuilt `app.phar` in a
+//! `php\` (the official thread-safe build: `php8ts.dll`, its DLLs, `ext\`) and one prebuilt `app.phar` in a
 //! read-only install dir. This crate checks those
 //! files against the list compiled into the exe ([`integrity`]), runs that PHP **inside the shell's own process**
 //! ([`embed`]: `noirapi.dll`, loaded after the check, and a pool of request threads) and prepares the app's writable

@@ -1,6 +1,6 @@
 //! The common desktop shell of noirapi apps.
 //!
-//! An app is the same PHP code as its hosted version, sealed into one signed, prebuilt `app.phar` next to `php\` in
+//! An app is the same PHP code as its hosted version, sealed into one prebuilt `app.phar` next to `php\` in
 //! a read-only install dir. Its own Tauri crate (in the app's repo) is a `main.rs` that fills a [`ShellConfig`] and
 //! calls [`run`] with `tauri::generate_context!()`, plus `tauri.conf.json` and the icons:
 //!
@@ -20,6 +20,9 @@
 //! is no TCP port, so no other program on the PC can reach the app, and no gate is needed.
 //!
 //! What happens at launch:
+//! 0. WebView2 is asked for its version first; without one the person gets a message box (module `alert`) that
+//!    names the app and offers Microsoft's setup, and the app ends. A window that cannot be built, or never loads or
+//!    paints its first page within [`DRAW_TIMEOUT`], ends the same way, with what to do.
 //! 1. On its own thread, before the window is built: the installed files are checked against the list compiled into
 //!    the exe ([`ShellConfig::sealed`], `noirapi-shell-php`'s `integrity`), then PHP is loaded (`noirapi.dll`) and
 //!    started, so the two start in parallel. A changed or extra file stops the launch before any of it is loaded.
@@ -52,12 +55,25 @@
 //!   cookie gate; [`ShellConfig::threads`]; files dragged from Explorer reach the page as HTML5 drop events.
 //! - CHANGES 2026-11-28: the installed files are checked before PHP is loaded ([`ShellConfig::sealed`]); windows go on
 //!   screen only once their first page has painted (cloaked until then), so WebView2's blank start is never seen.
+//! - CHANGES 2026-11-28: [`ShellConfig::remote_pages`]: the app's sign-in to its hosted service stays in the window.
+//! - CHANGES 2026-11-28: a message box instead of a silent exit when WebView2 is missing, will not build the window, or
+//!   the window never draws its first page (`alert`, [`DRAW_TIMEOUT`]): the window could not say it.
+//! - CHANGES 2026-11-28: no speculation rules in the app's pages ([`webview::NO_PREFETCH_SCRIPT`], no
+//!   `Speculation-Rules` header): their prefetch went around the scheme, to whatever server listens on this PC.
+//! - CHANGES 2026-11-28: [`ShellConfig::title`]: the windows' title, when it is not the installer's `productName`.
+//! - CHANGES 2026-11-28: [`ShellConfig::download_folder`] (Documents for an app whose downloads are its own documents); Explorer opens the folder
+//!   of the download with it selected (it opened Documents when the path had a space).
+//! - CHANGES 2026-11-28: document windows load their page themselves: WebView2's own new-window navigation went
+//!   around the scheme handler, to a server on this PC (nginx's 404 instead of the PDF).
 
+mod alert;
+#[cfg(not(windows))]
+mod loopback;
 pub mod webview;
 
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -69,7 +85,7 @@ use tauri::{
 };
 
 use webview::Target;
-pub use webview::{DocumentWindow, PageColors, Rgb, app_url};
+pub use webview::{DocumentWindow, DownloadFolder, PageColors, RemotePages, Rgb, app_url};
 
 /// Labels of the document windows: each needs its own.
 static NEXT_WINDOW: AtomicUsize = AtomicUsize::new(1);
@@ -105,8 +121,14 @@ pub struct ShellConfig {
     pub documents: Option<DocumentWindow>,
     /// a finished download is shown selected in Explorer
     pub show_downloads: bool,
+    /// where downloads are saved ([`ShellConfig::download_folder`])
+    pub download_folder: DownloadFolder,
     /// [`webview::PAGE_SCRIPT`] in release builds: no right-click menu outside text fields, no swipe navigation
     pub desktop_pages: bool,
+    /// pages of the app's hosted service that stay in the window (its sign-in), [`ShellConfig::remote_pages`]
+    pub remote: Option<RemotePages>,
+    /// the title of the main window and document windows' first one; `None`: `productName` ([`ShellConfig::title`])
+    pub title: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -141,7 +163,10 @@ impl ShellConfig {
             page: PageColors::default(),
             documents: Some(DocumentWindow::default()),
             show_downloads: true,
+            download_folder: DownloadFolder::Downloads,
             desktop_pages: true,
+            remote: None,
+            title: None,
         }
     }
 
@@ -175,10 +200,46 @@ impl ShellConfig {
         self
     }
 
+    /// Where a download (a link the app answers with `Content-Disposition: attachment`) is saved: the user's Downloads
+    /// (the default, as a browser does) or Documents, e.g. an app's generated PDFs. Windows' known folders, so a
+    /// redirected or `OneDrive` folder is the one used. A name already there gets Windows' " (2)", " (3)"… instead of
+    /// replacing that file.
+    #[must_use]
+    pub fn download_folder(mut self, folder: DownloadFolder) -> Self {
+        self.download_folder = folder;
+        self
+    }
+
     /// `false` keeps the browser's right-click menu and swipe navigation on the app's pages.
     #[must_use]
     pub fn desktop_pages(mut self, on: bool) -> Self {
         self.desktop_pages = on;
+        self
+    }
+
+    /// Pages of the app's hosted service that open in the app's window instead of the PC's browser: its sign-in,
+    /// e.g. `.remote_pages("https://example.com", &["/", "/users/*", "/oauth/authorize"])`, whose last step sends the
+    /// window back to one of the app's own pages (an OAuth redirect to `http://app.localhost/...`). Only the listed
+    /// paths (exact, or a prefix ending in `*`); the rest of that origin opens in the browser as any web page. A new
+    /// window for one of them opens in the browser too.
+    ///
+    /// # Panics
+    /// When `origin` is not `http(s)://host[:port]` or a path does not start with `/`: a mistake in the app's code,
+    /// seen at its first start.
+    #[must_use]
+    pub fn remote_pages(mut self, origin: &str, paths: &[&str]) -> Self {
+        self.remote =
+            Some(RemotePages::new(origin, paths).unwrap_or_else(|e| panic!("ShellConfig::remote_pages: {e}")));
+        self
+    }
+
+    /// The windows' title (the title bar and the taskbar) instead of `productName` (`tauri.conf.json`), which is also
+    /// the install folder (`%LOCALAPPDATA%\<productName>\`) and the name in Settings > Apps: e.g. a side-by-side test
+    /// install named "Acme (test)" whose windows still say "Acme". A document window starts with it and then takes its
+    /// document's title.
+    #[must_use]
+    pub fn title(mut self, title: &str) -> Self {
+        self.title = Some(title.to_string());
         self
     }
 
@@ -257,9 +318,40 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long a window stays unseen at most while its first page loads ([`present`]).
 pub const REVEAL_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Starts the app: PHP, the window, and PHP's end with the shell. Returns when the app exits.
+/// How long the main window may take to load or paint its first page (the loading page: local, a few ms) before the
+/// shell says WebView2 does not work and ends the app ([`alert`]'s `not_drawn`).
+pub const DRAW_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Whether the main window has loaded or painted a page ([`DRAW_TIMEOUT`]).
+static MAIN_DRAWN: AtomicBool = AtomicBool::new(false);
+
+/// The app's [`RemotePages`] ([`ShellConfig::remote_pages`]), for every window's navigation ([`follow`]).
+static REMOTE: OnceLock<Option<RemotePages>> = OnceLock::new();
+
+/// The windows' title ([`ShellConfig::title`], else `productName`), for document windows too.
+static TITLE: OnceLock<String> = OnceLock::new();
+
+/// [`ShellConfig::title`] when the app set one, else `productName`.
+fn window_title(config: &ShellConfig, product_name: &str) -> String {
+    config.title.clone().filter(|title| !title.trim().is_empty()).unwrap_or_else(|| product_name.to_string())
+}
+
+/// Starts the app: PHP, the window, and PHP's end with the shell. Returns when the app exits; ends the process with a
+/// message box instead when WebView2 cannot show the window ([`alert`]).
 pub fn run(config: ShellConfig, context: tauri::Context<Wry>) {
+    let name = context.package_info().name.clone();
+    // before anything starts: without a WebView2 that reports a version, no window can be built (Tauri's own message
+    // for that comes later, without the app's name, and its error would end the app without a word)
+    match tauri::webview_version() {
+        Ok(version) if !version.trim().is_empty() => {}
+        Ok(_) => alert_and_end(|| alert::no_webview(&name, "no version")),
+        Err(e) => alert_and_end(|| alert::no_webview(&name, &e.to_string())),
+    }
+
+    let _ = REMOTE.set(config.remote.clone());
+    let _ = TITLE.set(window_title(&config, &name));
     let window = config.window;
+    let app_name = name.clone();
     let built = tauri::Builder::default()
         .manage(PhpState::default())
         .register_asynchronous_uri_scheme_protocol(webview::SCHEME, |ctx, request, responder| {
@@ -274,16 +366,21 @@ pub fn run(config: ShellConfig, context: tauri::Context<Wry>) {
             // the colour mode the user picked in the app, else Windows' own (None)
             let data = app.path().app_local_data_dir().ok().map(|base| DataDir::new(&base).data());
             let theme = data.as_deref().and_then(webview::ui_theme);
-            let title = app.package_info().name.clone();
+            let title = TITLE.get().cloned().unwrap_or_else(|| app.package_info().name.clone());
             let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title(title)
                 .inner_size(window.width, window.height)
                 .min_inner_size(window.min_width, window.min_height)
                 .center();
             let behaviour = Behaviour::new(&behaviour, theme);
-            let main = app_window(builder, app.handle(), behaviour).build()?;
+            // WebView2 is there but will not work: a damaged runtime, a policy, a profile folder it cannot write to
+            let main = match app_window(builder, app.handle(), "main", behaviour).build() {
+                Ok(main) => main,
+                Err(e) => alert_and_end(|| alert::no_window(&app_name, &e.to_string())),
+            };
             paint(&main, behaviour.page);
             present(&main);
+            watch_first_page(app_name.clone());
 
             Ok(())
         })
@@ -291,10 +388,7 @@ pub fn run(config: ShellConfig, context: tauri::Context<Wry>) {
 
     let app = match built {
         Ok(app) => app,
-        Err(e) => {
-            eprintln!("error while building the desktop app: {e}");
-            std::process::exit(1);
-        }
+        Err(e) => alert_and_end(|| alert::no_window(&name, &e.to_string())),
     };
 
     app.run(|handle, event| {
@@ -303,6 +397,25 @@ pub fn run(config: ShellConfig, context: tauri::Context<Wry>) {
             let php = handle.state::<PhpState>().0.lock().unwrap_or_else(PoisonError::into_inner).take();
             stop(php);
             noirapi_shell_php::embed::note("exit: done");
+        }
+    });
+}
+
+/// Shows a message box ([`alert`]), then ends the process at once ([`end_now`]: PHP may be starting on its thread).
+fn alert_and_end(alert: impl FnOnce()) -> ! {
+    alert();
+    end_now(1)
+}
+
+/// Ends the app with [`alert`]'s `not_drawn` when the main window has neither loaded nor painted a page within
+/// [`DRAW_TIMEOUT`]: WebView2 was built but does not render (its processes crashed or hang). Any page counts, so an
+/// app's own loading page without the painted signal, or one showing a start error, is not taken for that.
+fn watch_first_page(app: String) {
+    thread::spawn(move || {
+        thread::sleep(DRAW_TIMEOUT);
+        if !MAIN_DRAWN.load(Ordering::SeqCst) {
+            noirapi_shell_php::embed::note("window: no page loaded or painted; WebView2 does not render");
+            alert_and_end(|| alert::not_drawn(&app));
         }
     });
 }
@@ -318,7 +431,7 @@ fn stop(php: Option<Arc<Php>>) {
     });
     if wait.recv_timeout(STOP_TIMEOUT).is_err() {
         noirapi_shell_php::embed::note("exit: PHP did not stop in time; ending the process");
-        end_now();
+        end_now(0);
     }
 }
 
@@ -326,7 +439,7 @@ fn stop(php: Option<Arc<Php>>) {
 /// code could wait forever on a lock the thread holds (`php8ts.dll`, the extensions), leaving a windowless process.
 #[cfg(windows)]
 #[allow(unsafe_code)]
-fn end_now() -> ! {
+fn end_now(code: u32) -> ! {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetCurrentProcess() -> *mut std::ffi::c_void;
@@ -335,14 +448,14 @@ fn end_now() -> ! {
     // SAFETY: the pseudo-handle of this process and an exit code; nothing is read or written. The data PHP wrote is
     // already on disk (SQLite commits per request); what a request still running had not committed is lost either way.
     unsafe {
-        TerminateProcess(GetCurrentProcess(), 0);
+        TerminateProcess(GetCurrentProcess(), code);
     }
-    std::process::exit(0)
+    std::process::exit(i32::try_from(code).unwrap_or(1))
 }
 
 #[cfg(not(windows))]
-fn end_now() -> ! {
-    std::process::exit(0)
+fn end_now(code: u32) -> ! {
+    std::process::exit(i32::try_from(code).unwrap_or(1))
 }
 
 /// One request on the app's scheme: handed to a PHP thread, answered from there; the loading page's "painted" signal
@@ -350,6 +463,9 @@ fn end_now() -> ! {
 fn serve(handle: &AppHandle, webview: &str, request: http::Request<Vec<u8>>, responder: UriSchemeResponder) {
     // the loading page has painted (webview::PAINTED_PATH): its window goes on screen. Answered by the shell, not PHP.
     if request.uri().path() == webview::PAINTED_PATH {
+        if webview == "main" {
+            MAIN_DRAWN.store(true, Ordering::SeqCst);
+        }
         if let Some(window) = handle.get_webview_window(webview) {
             reveal(&window);
         }
@@ -377,10 +493,14 @@ fn from_http(request: http::Request<Vec<u8>>) -> Request {
     Request { method: parts.method.as_str().to_string(), uri, headers, body }
 }
 
-/// PHP's answer for the window; a header WebView2 would refuse (not a valid name or value) is left out.
+/// PHP's answer for the window; a header WebView2 would refuse (not a valid name or value) is left out, and so is
+/// `Speculation-Rules` ([`webview::NO_PREFETCH_SCRIPT`]: their prefetch would not come back here).
 fn to_http(response: Response) -> http::Response<Cow<'static, [u8]>> {
     let mut builder = http::Response::builder().status(response.status);
     for (name, value) in &response.headers {
+        if name.eq_ignore_ascii_case("speculation-rules") {
+            continue;
+        }
         if let (Ok(name), Ok(value)) =
             (http::HeaderName::from_bytes(name.as_bytes()), http::HeaderValue::from_str(value))
         {
@@ -401,6 +521,7 @@ struct Behaviour {
     page: PageColors,
     documents: Option<DocumentWindow>,
     show_downloads: bool,
+    download_folder: DownloadFolder,
     desktop_pages: bool,
     theme: Option<tauri::Theme>,
 }
@@ -411,6 +532,7 @@ impl Behaviour {
             page: config.page,
             documents: config.documents,
             show_downloads: config.show_downloads,
+            download_folder: config.download_folder,
             desktop_pages: config.desktop_pages,
             theme,
         }
@@ -422,6 +544,7 @@ impl Behaviour {
 fn app_window<'a, M: tauri::Manager<Wry>>(
     builder: WebviewWindowBuilder<'a, Wry, M>,
     handle: &AppHandle,
+    label: &str,
     behaviour: Behaviour,
 ) -> WebviewWindowBuilder<'a, Wry, M> {
     // the page gets files dragged in from Explorer as HTML5 drop events (an upload drop zone): on Windows Tauri's own
@@ -432,68 +555,94 @@ fn app_window<'a, M: tauri::Manager<Wry>>(
         .additional_browser_args(webview::BROWSER_ARGS)
         .visible(false)
         .on_page_load(|window, payload| {
+            if payload.event() == PageLoadEvent::Finished && window.label() == "main" {
+                MAIN_DRAWN.store(true, Ordering::SeqCst);
+            }
             // not for the loading page: it says when it has painted (serve), which is later. WebView2's first frame
             // comes well after a page has loaded.
             if payload.event() == PageLoadEvent::Finished && !webview::is_loading_page(payload.url()) {
                 reveal(&window);
             }
         })
-        .disable_drag_drop_handler();
+        .disable_drag_drop_handler()
+        .initialization_script(webview::NO_PREFETCH_SCRIPT);
     if behaviour.desktop_pages && !cfg!(debug_assertions) {
         builder = builder.initialization_script(webview::PAGE_SCRIPT);
     }
     let pages = handle.clone();
     let opener = handle.clone();
-    builder =
-        builder.on_navigation(move |url| follow(&pages, url)).on_new_window(
-            move |url, features| match webview::target(&url) {
-                Target::App => document_window(&opener, url, features, behaviour)
-                    .map_or(NewWindowResponse::Deny, |window| NewWindowResponse::Create { window }),
-                Target::Outside => {
-                    webview::open_outside(&url);
-                    NewWindowResponse::Deny
+    let label = label.to_string();
+    builder = builder.on_navigation(move |url| {
+        // Linux: the app's Windows address, on the loopback origin instead (the window is sent there)
+        if let Some(to) = webview::on_loopback(url) {
+            let (handle, label) = (pages.clone(), label.clone());
+            let _ = pages.run_on_main_thread(move || {
+                if let Some(window) = handle.get_webview_window(&label) {
+                    let _ = window.navigate(to);
                 }
-                Target::Refused => NewWindowResponse::Deny,
-            },
-        );
-    if behaviour.show_downloads {
-        builder = builder.on_download(downloads);
+            });
+            return false;
+        }
+        follow(&pages, url)
+    });
+    builder = builder.on_new_window(move |url, _features| {
+        let url = webview::on_loopback(&url).unwrap_or(url);
+        match webview::target_with(&url, remote()) {
+            // the shell opens the document window itself, once this callback has returned (a WebView2 window built
+            // inside one of its own events can deadlock). Handing WebView2 a window (NewWindowResponse::Create) let
+            // WebView2 load the link there itself, around the scheme handler: to whatever server listens on this PC
+            // (nginx's 404 instead of a PDF).
+            Target::App => {
+                let handle = opener.clone();
+                let _ = opener.run_on_main_thread(move || {
+                    let _ = document_window(&handle, url, behaviour);
+                });
+                NewWindowResponse::Deny
+            }
+            // a page of the hosted service in a window of its own: the browser's, as any web page
+            Target::Remote | Target::Outside => {
+                webview::open_outside(&url);
+                NewWindowResponse::Deny
+            }
+            Target::Refused => NewWindowResponse::Deny,
+        }
+    });
+    // Linux: always, so the shell picks the folder (wry falls back to the current directory, the read-only install
+    // folder, when the desktop has no XDG download folder configured)
+    if behaviour.show_downloads || behaviour.download_folder != DownloadFolder::Downloads || cfg!(not(windows)) {
+        builder = builder.on_download(move |webview, event| downloads(&webview, event, behaviour));
     }
 
     builder
 }
 
 /// A document (`target=_blank` to the app's own page, e.g. a PDF) in an app window: built here, so it has no browser
-/// address bar, and in the opener's WebView2 environment (`window_features`), so it shares the session. WebView2's PDF
-/// viewer gives zoom, print and save. The window takes the document's title. `None` when documents are off.
-fn document_window(
-    handle: &AppHandle,
-    url: tauri::Url,
-    features: tauri::webview::NewWindowFeatures,
-    behaviour: Behaviour,
-) -> Option<WebviewWindow<Wry>> {
+/// address bar. It loads its page itself, through the app's scheme, as the main window does; it shares the main
+/// window's WebView2 environment and profile (the same browser arguments and data folder), so it is signed in.
+/// WebView2's PDF viewer gives zoom, print and save. The window takes the document's title. `None` when documents are
+/// off.
+fn document_window(handle: &AppHandle, url: tauri::Url, behaviour: Behaviour) -> Option<WebviewWindow<Wry>> {
     let size = behaviour.documents?;
     let label = format!("doc-{}", NEXT_WINDOW.fetch_add(1, Ordering::Relaxed));
-    let builder = WebviewWindowBuilder::new(handle, label, WebviewUrl::External(url))
-        .window_features(features)
-        .title(handle.package_info().name.clone())
+    let builder = WebviewWindowBuilder::new(handle, &label, WebviewUrl::External(url))
+        .title(TITLE.get().cloned().unwrap_or_else(|| handle.package_info().name.clone()))
         .inner_size(size.width, size.height)
         .center()
         .on_document_title_changed(|window, title| {
             let _ = window.set_title(&title);
         });
-    let window = app_window(builder, handle, behaviour).build().ok()?;
+    let window = app_window(builder, handle, &label, behaviour).build().ok()?;
     paint(&window, behaviour.page);
     present(&window);
 
     Some(window)
 }
 
-/// Whether the window may follow `url`: the app's pages yes; a web page or e-mail address goes to the PC's browser or
-/// mail program instead; anything else is refused.
+/// Whether the window may follow `url`: the app's pages and its [`RemotePages`] yes; a web page or e-mail address goes
+/// to the PC's browser or mail program instead; anything else is refused.
 fn follow(_handle: &AppHandle, url: &tauri::Url) -> bool {
-    match webview::target(url) {
-        Target::App => true,
+    match webview::target_with(url, remote()) {
+        Target::App | Target::Remote => true,
         Target::Outside => {
             webview::open_outside(url);
             false
@@ -502,10 +651,33 @@ fn follow(_handle: &AppHandle, url: &tauri::Url) -> bool {
     }
 }
 
-/// A finished download (saved in Downloads, as in a browser) is shown in Explorer.
-fn downloads(_webview: tauri::Webview<Wry>, event: DownloadEvent<'_>) -> bool {
-    if let DownloadEvent::Finished { path: Some(path), success: true, .. } = event {
-        webview::show_download(&path);
+/// The app's [`RemotePages`], if it has any.
+fn remote() -> Option<&'static RemotePages> {
+    REMOTE.get().and_then(Option::as_ref)
+}
+
+/// A download goes to the app's [`DownloadFolder`] (WebView2 names it, in Downloads; for Documents the shell moves
+/// that name there, with " (2)"… when it is taken) and, once finished, is shown selected in Explorer.
+fn downloads(webview: &tauri::Webview<Wry>, event: DownloadEvent<'_>, behaviour: Behaviour) -> bool {
+    let documents = behaviour.download_folder == DownloadFolder::Documents;
+    match event {
+        // Windows' Downloads: WebView2's own choice stands
+        DownloadEvent::Requested { destination, .. } if documents || cfg!(not(windows)) => {
+            let path = webview.path();
+            let known = if documents { path.document_dir() } else { path.download_dir() };
+            // the XDG folder, else ~/Documents or ~/Downloads (made if missing)
+            let dir = known.ok().or_else(|| {
+                path.home_dir().ok().map(|home| home.join(if documents { "Documents" } else { "Downloads" }))
+            });
+            if let (Some(dir), Some(name)) = (dir, destination.file_name()) {
+                let _ = std::fs::create_dir_all(&dir);
+                *destination = webview::free_path(&dir, name, std::path::Path::exists);
+            }
+        }
+        DownloadEvent::Finished { path: Some(path), success: true, .. } if behaviour.show_downloads => {
+            webview::show_download(&path);
+        }
+        _ => {}
     }
     true
 }
@@ -621,6 +793,17 @@ fn start_php(handle: &AppHandle, config: &ShellConfig) -> Result<String, StartEr
     options.env.push((config.secret_env.clone(), secret));
     options.env.extend(config.env.iter().cloned());
 
+    // Linux: the window reaches PHP over HTTP on loopback (loopback.rs), not the custom scheme
+    #[cfg(not(windows))]
+    let loopback = {
+        let loopback =
+            loopback::start(handle, &handle.config().identifier, &handle.package_info().name).map_err(early)?;
+        webview::set_loopback(loopback.origin.clone());
+        options.host = "127.0.0.1".to_string();
+        options.port = loopback.origin.port().unwrap_or(80);
+        loopback
+    };
+
     let php = Php::start(&options)?;
     noirapi_shell_php::embed::note(&checked);
     let paths: Vec<&str> = config.warm_up.iter().map(String::as_str).collect();
@@ -628,6 +811,9 @@ fn start_php(handle: &AppHandle, config: &ShellConfig) -> Result<String, StartEr
 
     *handle.state::<PhpState>().0.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(php));
 
+    #[cfg(not(windows))]
+    return Ok(loopback.entry("/"));
+    #[cfg(windows)]
     Ok(app_url("/"))
 }
 
@@ -667,6 +853,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_window_gets_no_speculation_rules_header() {
+        let response = Response {
+            status: 200,
+            headers: vec![
+                ("Content-Type".to_string(), "text/html".to_string()),
+                ("Speculation-Rules".to_string(), "\"/rules.json\"".to_string()),
+            ],
+            ..Response::default()
+        };
+        let http = to_http(response);
+        assert_eq!(http.headers().get("content-type").map(|v| v.to_str().unwrap()), Some("text/html"));
+        assert!(http.headers().get("speculation-rules").is_none());
+    }
+
+    #[test]
     fn a_fixed_time_zone_wins_over_the_pcs() {
         let config = ShellConfig::new("app.desktop", "b\n").time_zone("America/Chicago");
         assert_eq!(config.time_zone_setting().as_deref(), Some("date.timezone=America/Chicago"));
@@ -687,5 +888,13 @@ mod tests {
         assert_eq!(config.env, [("A".to_string(), "1".to_string())]);
         assert_eq!(config.secret_env, "APP_SECRET_KEY");
         assert_eq!(config.warm_up, ["/", "/login"]);
+    }
+
+    #[test]
+    fn the_window_title_is_the_apps_own_else_the_product_name() {
+        let config = ShellConfig::new("app.desktop", "b");
+        assert_eq!(window_title(&config, "Acme (test)"), "Acme (test)", "no title set: productName");
+        assert_eq!(window_title(&config.clone().title("Acme"), "Acme (test)"), "Acme");
+        assert_eq!(window_title(&config.title("  "), "Acme (test)"), "Acme (test)", "a blank title is no title");
     }
 }

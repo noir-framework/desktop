@@ -57,7 +57,10 @@
     // was drawn; the 100 ms after them are for it to reach the screen (measured on Windows 2026-11-28: without them
     // WebView2's blank surface showed for ~100 ms in 1 start of 3)
     requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(() => {
-        fetch('http://app.localhost/__noirapi/painted', { mode: 'no-cors', cache: 'no-store' }).catch(() => {});
+        // the app's scheme: http://app.localhost on Windows (this page is http://tauri.localhost), app://localhost on
+        // Linux (this page is tauri://localhost), where http://app.localhost would be whatever listens on port 80
+        const scheme = location.protocol === 'tauri:' ? 'app://localhost' : 'http://app.localhost';
+        fetch(scheme + '/__noirapi/painted', { mode: 'no-cors', cache: 'no-store' }).catch(() => {});
     }, 100)));
 </script>
 </body>

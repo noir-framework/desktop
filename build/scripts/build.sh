@@ -8,6 +8,8 @@
 #                                                            (dev-deploy.sh --shell, so app.phar can be swapped)
 #   TAURI_CONFIG='{"identifier":"…test"}' build.sh <dir>     a test build with its own data folder (Tauri merges it)
 #   PUBLISHER="Acme Ltd" COPYRIGHT="…" build.sh <dir>        the publisher for this build (desktop.conf's otherwise)
+#   APP_BUILD_X=value build.sh <dir>                         any APP_BUILD_* variable reaches the app's crate at compile
+#                                                            time (option_env!("APP_BUILD_X")), e.g. a test server's address
 #
 # The publisher (the installer, the exe's details, the uninstall entry) and the copyright line are the app's, never
 # the shell's: PUBLISHER and COPYRIGHT from the environment, else from desktop.conf; a build without a publisher stops.
@@ -17,11 +19,13 @@
 #      noirapi-desktop-php-win (the official PHP build); --rebuild builds them again
 #   2. <dir>/build/php-win (php\ once installed): php8ts.dll, PHP_EXTENSIONS (desktop.conf) with their DLLs, no php.ini
 #   3. <dir>/build/app.phar: the app, staged and sealed (stage-app.sh)
-#   4. <dir>/build/frontend (the loading page) and build/windows/hooks.nsh, unless the app has its own
+#   4. <dir>/build/frontend (the loading page, unless the app has its own) and build/windows/hooks.nsh (the
+#      installer hooks: the WebView2 check, php\ cleared on update)
 #   5. <dir>/build/noirapi.dll (crates/noirapi-php: the shell's native library, next to the exe once installed; for
 #      now the SAPI, linked to php8ts.dll), then <dir>/build/integrity: the SHA-256 of app.phar, noirapi.dll and every
 #      file in php\, which the app compiles in (ShellConfig::sealed) and checks at every launch before it loads PHP
-#   6. cross-compile the app's Tauri crate and bundle the NSIS installer -> <dir>/dist/
+#   6. cross-compile the app's Tauri crate and bundle the NSIS installer -> <dir>/dist/, with the shell's installer
+#      settings (tauri-config.php: per-user install, the hooks, Tauri's WebView2 step off) under the app's own
 #
 # The app's repo and this one must be siblings (e.g. ~/src/myapp and ~/src/noirapi-desktop): the app's crate depends
 # on crates/noirapi-shell by a relative path, which the container keeps.
@@ -113,7 +117,8 @@ SHELL_REL=${SHELL_REPO#"$PARENT"/}
 APP_REL=${DESKTOP#"$PARENT"/}
 # what goes into the container, and the lock file that pins the app's build: its own, or the workspace's for an app
 # inside this repo (a workspace member, so every member's manifest has to be there: all of examples/)
-COPY=("$SHELL_REL/Cargo.toml" "$SHELL_REL/Cargo.lock" "$SHELL_REL/rustfmt.toml" "$SHELL_REL/clippy.toml" "$SHELL_REL/crates")
+COPY=("$SHELL_REL/Cargo.toml" "$SHELL_REL/Cargo.lock" "$SHELL_REL/rustfmt.toml" "$SHELL_REL/clippy.toml" "$SHELL_REL/crates"
+    "$SHELL_REL/build/scripts/tauri-config.php")
 case "$DESKTOP" in
     "$SHELL_REPO"/*)
         LOCK_REL="$SHELL_REL/Cargo.lock"
@@ -130,6 +135,13 @@ case "$DESKTOP" in
         ;;
 esac
 
+# APP_BUILD_*: values the app's crate reads at compile time (option_env!), handed into the container by name
+APP_BUILD_ENV=()
+while IFS='=' read -r name _; do
+    case "$name" in APP_BUILD_*) APP_BUILD_ENV+=(-e "$name") ;; esac
+done < <(env)
+[ ${#APP_BUILD_ENV[@]} -eq 0 ] || echo "== app build settings: ${APP_BUILD_ENV[*]}"
+
 echo "== cross-compile $BIN_NAME for $TARGET and bundle NSIS"
 mkdir -p "$DESKTOP/dist"
 # sources are copied into the container (Tauri writes src-tauri/gen/ while building); cargo's registry, the MSVC/SDK
@@ -137,13 +149,21 @@ mkdir -p "$DESKTOP/dist"
 docker run --rm "${LIMITS[@]}" "${HOST_IDS[@]}" \
     -e TARGET="$TARGET" -e SHELL_REL="$SHELL_REL" -e APP_REL="$APP_REL" -e LOCK_REL="$LOCK_REL" -e BIN_NAME="$BIN_NAME" \
     -e COPY="${COPY[*]}" -e UNSEALED="${UNSEALED:-}" \
-    -e PUBLISHER="$PUBLISHER" -e COPYRIGHT="$COPYRIGHT" -e USER_TAURI_CONFIG="${TAURI_CONFIG:-}" \
+    -e PUBLISHER="$PUBLISHER" -e COPYRIGHT="$COPYRIGHT" -e USER_TAURI_CONFIG="${TAURI_CONFIG:-}" "${APP_BUILD_ENV[@]}" \
     -v "$PARENT:/src:ro" \
     -v "$DESKTOP/dist:/out" \
     -v noirapi-desktop-cargo-registry:/usr/local/cargo/registry \
     -v noirapi-desktop-xwin-cache:/xwin-cache \
     -v noirapi-desktop-target:/target \
     "$TAURI_IMAGE" sh -euc '
+        # one build at a time on the shared target volume: the build of another app would delete the bundle/ of this
+        # one while makensis runs, or leave its exe, installer or noirapi.dll where this one copies from. Held until
+        # the container ends (fd 9), released by the kernel even when a step fails.
+        exec 9> /target/.build.lock
+        if ! flock -n 9; then
+            echo "== another app is being built on the shared target volume: waiting for it"
+            flock 9
+        fi
         mkdir -p /work
         cd /src
         # $COPY: paths without spaces, split on purpose
@@ -166,10 +186,10 @@ docker run --rm "${LIMITS[@]}" "${HOST_IDS[@]}" \
         cd "/work/$APP_REL/src-tauri"
         # the target volume is shared by every app: drop the bundles of earlier builds, so /out gets only this one
         rm -rf "/target/$TARGET/release/bundle"
-        # the publisher and copyright for the installer and the exe, under a TAURI_CONFIG given by the caller (it wins)
-        TAURI_CONFIG=$(php -r '"'"'$own = ["bundle" => ["publisher" => getenv("PUBLISHER"), "copyright" => getenv("COPYRIGHT")]];
-            $user = json_decode(getenv("USER_TAURI_CONFIG") ?: "{}", true) ?: [];
-            echo json_encode(array_replace_recursive($own, $user), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);'"'"')
+        # the installer settings of the shell (where the app sets none), the publisher and copyright, under a
+        # TAURI_CONFIG given by the caller (it wins). No apostrophes in here: this script is in single quotes
+        TAURI_CONFIG=$(php "/work/$SHELL_REL/build/scripts/tauri-config.php" tauri.conf.json)
+        echo "== tauri config: $TAURI_CONFIG"
         echo "== publisher: $PUBLISHER ($COPYRIGHT)"
         # --config, not the TAURI_CONFIG variable: the bundler (the installer) reads only the flag; the CLI hands it on
         # to the exe build as TAURI_CONFIG

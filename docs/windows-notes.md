@@ -19,8 +19,17 @@ What building and checking the shell on Windows 11 (WebView2, PHP 8.5.13 thread-
 
 ## PHP in a phar, on threads
 
-- Opening and verifying a signed 29.6 MB `app.phar` costs ~31 ms per request, as under `php -S`. `phar.cache_list`
-  does not help in a thread-safe build (its cache flag is per thread).
+- Opening a signed 29.6 MB `app.phar` cost ~31 ms per request, as under `php -S`: PHP checks the signature by hashing
+  the whole file each time it opens the archive, and a thread-safe PHP opens it for every request (`phar.cache_list`
+  does not help: its cache flag is per thread). Without the signature the same open takes ~1.2 ms (PHP 8.5, 3006
+  files; the number of files hardly matters: 3000 tiny ones open in 1.5 ms). So `app.phar` is built without one.
+- Two installs running at once shared OPcache's memory (named per user and PHP build): the second loads its own
+  `php8ts.dll` at another address and PHP stops ("Opcode handlers are unusable due to ASLR", exit -2). Each install
+  now has its own `opcache.cache_id`.
+- OPcache's file cache names each file after the script's full path inside the archive
+  (`temp\opcache\<id>\<id>\phar\C\Users\…\app.phar\vendor\…php.bin`): past 260 characters. PHP and the shell (Rust)
+  handle that; PowerShell 5, Explorer and NSIS's `RmDir /r` do not. `rd /s /q "\\?\<folder>"` removes it (the
+  uninstaller's hook does that after Tauri's own removal of the app data; by hand the same command).
 - OPcache skipped every file in the phar until `opcache.file_update_protection=0`: files in a phar have no time, so
   they always look "just written".
 - `php8ts.dll` cannot be delay-loaded: PHP's headers import data (`sapi_globals_offset`), not only functions. Hence a
@@ -42,5 +51,36 @@ What building and checking the shell on Windows 11 (WebView2, PHP 8.5.13 thread-
   process by its PID with `/F`. A person closing the window is not affected.
 - WebView2's DevTools: `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9333` (it replaces the
   arguments the shell sets, so add `--disable-features=…` from `webview::BROWSER_ARGS` when checking the first frame).
+  From WSL that port cannot be reached (Windows' loopback is not WSL's), so the DevTools client runs on Windows: a
+  PowerShell script with `System.Net.WebSockets.ClientWebSocket` (there is no Python or Node on the Windows side).
+  An installed app with the same data folder must be closed first: a second copy cannot start beside it with other
+  WebView2 arguments.
+- Explorer's `/select,<path>` must reach it as `/select,"<path>"`. Rust's `Command::arg` quotes the whole argument when
+  the path has a space (`"/select,C:\…\report 1.pdf"`), and Explorer then ignores `/select` and opens Documents:
+  `CommandExt::raw_arg` (`webview::show_download`).
+- A download's folder can be changed in Tauri's `DownloadEvent::Requested`: its `destination` comes filled with
+  WebView2's choice (Downloads plus the name from `Content-Disposition`), so the shell keeps the name and swaps the
+  folder (`ShellConfig::download_folder`, Documents for an app whose downloads are its own documents), with Windows' " (2)" when it is taken.
+  `Page.addScriptToEvaluateOnNewDocument` over that port tries a page script without a build.
+
+## Requests that go around the scheme
+
+- A new window handed to WebView2 (`NewWindowResponse::Create`, built with the opener's `window_features`) loads the
+  link itself, and that navigation goes to the network, not to the new window's scheme handler: two GETs reached
+  nginx (one with the opener as referrer) and the window showed nginx's 404, while PHP's answer to a third request
+  went nowhere. The same PDF loaded by an ordinary navigation is served by the scheme, viewer included (no range
+  request leaves it). Document windows are therefore opened by the shell (`Deny`, then built on the main thread).
+- A page's speculation-rules prefetch (`<script type="speculationrules">`, prefetch on hover) goes to the network, not
+  to the scheme handler (WebView2 157). Chromium resolves every `*.localhost` to this PC, so a prefetch of
+  `http://app.localhost/` reached the web server listening on port 80 of the development PC (DevTools: `type=Prefetch`, remote
+  `127.0.0.1:80`). Its 200 for `/` was kept and shown when the link was clicked: "Welcome to nginx!" in the app window,
+  no request in PHP's log. Its 404s for other paths were thrown away, and those clicks went through the scheme as usual.
+- `--host-resolver-rules` does not help: `MAP app.localhost ~NOTFOUND`, and even a mapping to another port, reached the
+  network service's command line and changed nothing (`*.localhost` is resolved before the rules).
+  `--disable-blink-features=SpeculationRules` did not stop the prefetch either.
+- What works: the page script `webview::NO_PREFETCH_SCRIPT` removes speculation-rules scripts from a `MutationObserver`.
+  The parser runs that callback before it runs the `</script>` it has just read, so the app's rules never apply (no
+  prefetch on hover; the click is an ordinary navigation, served by PHP). Rules a script inserts later with
+  `eagerness: "immediate"` were also taken out before any prefetch started.
 - To capture what a window shows, `PrintWindow(hwnd, dc, PW_RENDERFULLCONTENT)` includes WebView2's content; a screen
   copy would capture whatever window is on top.

@@ -9,8 +9,13 @@
 //! - CHANGES 2026-11-28: the app's pages are the custom scheme (`app_url()`, `http://app.localhost` on Windows) instead
 //!   of `http://127.0.0.1:<port>`; `target()` no longer needs the port. The loading page's "painted" signal
 //!   ([`PAINTED_PATH`]) and [`BROWSER_ARGS`], so a window goes on screen with its page already drawn.
+//! - CHANGES 2026-11-28: [`RemotePages`]: chosen pages of one other origin (an app's sign-in to its hosted service)
+//!   stay in the window ([`Target::Remote`]); the rest of that origin still goes to the PC's browser.
+//! - CHANGES 2026-11-28: [`NO_PREFETCH_SCRIPT`]: a page's speculation rules are taken out; their prefetch went to the
+//!   network, around the scheme, and a server on this PC (nginx) answered the app's `/` in the window.
 
 use std::path::Path;
+use std::sync::OnceLock;
 
 use tauri::Url;
 
@@ -102,6 +107,9 @@ fn parse_theme(text: &str) -> Option<tauri::Theme> {
 pub enum Target {
     /// the app itself (its pages on the custom scheme) or the shell's own loading page: stays in the app
     App,
+    /// one of [`RemotePages`] (an app's sign-in to its hosted service): stays in the window it was followed in; a new
+    /// window for it goes to the PC's browser
+    Remote,
     /// a web page or an e-mail address: the PC's browser or mail program
     Outside,
     /// anything else (`file:`, `javascript:`, a server on this PC, …): refused
@@ -113,19 +121,68 @@ pub const SCHEME: &str = "app";
 /// The host the app's pages have on Windows, where WebView2 sees a custom scheme as `http://<scheme>.localhost`.
 pub const APP_HOST: &str = "app.localhost";
 
-/// The address of one of the app's pages: `http://app.localhost<path>` on Windows, `app://localhost<path>` elsewhere
-/// (WebKitGTK, for the tests and a Linux build).
-#[must_use]
-pub fn app_url(path: &str) -> String {
-    if cfg!(windows) { format!("http://{APP_HOST}{path}") } else { format!("{SCHEME}://localhost{path}") }
+/// Linux: the origin the app's pages are served on (`crate::loopback`, `http://127.0.0.1:<port>`), set once at start.
+/// WebKitGTK keeps no cookies for a custom scheme, follows no redirect from one and crashes on a request body with a
+/// file in it, so on Linux the window talks HTTP to the shell over loopback instead.
+static LOOPBACK: OnceLock<Url> = OnceLock::new();
+
+/// Sets the app's loopback origin (Linux), before any window loads an app page. Later calls change nothing.
+pub fn set_loopback(origin: Url) {
+    let _ = LOOPBACK.set(origin);
 }
 
-/// `url`'s place: the app's own pages (the custom scheme: `http://app.localhost`, `app://localhost`) and the loading
-/// page, the app's bundled frontend (`tauri://localhost`, `http://tauri.localhost` on Windows), stay in the app; no
-/// TCP port of this PC is ever the app.
+/// Whether `url` is on the app's loopback origin, when it has one.
+fn is_loopback(url: &Url) -> bool {
+    LOOPBACK.get().is_some_and(|origin| same_origin(url, origin))
+}
+
+/// Linux: `http://app.localhost/<path>` (the app's address on Windows, e.g. an OAuth `redirect_uri` registered once
+/// for both) as the same path on the loopback origin; `None` for any other URL, or on Windows. Nothing serves
+/// `app.localhost` on Linux: followed as it is, it would reach whatever listens on port 80.
+#[must_use]
+pub fn on_loopback(url: &Url) -> Option<Url> {
+    LOOPBACK.get().and_then(|origin| rebase(url, origin))
+}
+
+/// `url` on `origin` when it is one of the app's Windows addresses (`http(s)://app.localhost`).
+fn rebase(url: &Url, origin: &Url) -> Option<Url> {
+    if !matches!(url.scheme(), "http" | "https") || url.host_str() != Some(APP_HOST) {
+        return None;
+    }
+    let mut on = origin.clone();
+    on.set_path(url.path());
+    on.set_query(url.query());
+    on.set_fragment(url.fragment());
+    Some(on)
+}
+
+/// The same scheme, host and port.
+fn same_origin(url: &Url, origin: &Url) -> bool {
+    url.scheme() == origin.scheme() && url.host_str() == origin.host_str() && url.port() == origin.port()
+}
+
+/// The address of one of the app's pages: `http://app.localhost<path>` on Windows; on Linux the loopback origin
+/// (`http://127.0.0.1:<port><path>`), or `app://localhost<path>` before it is set (the tests).
+#[must_use]
+pub fn app_url(path: &str) -> String {
+    if cfg!(windows) {
+        return format!("http://{APP_HOST}{path}");
+    }
+    match LOOPBACK.get() {
+        Some(origin) => format!("{}{path}", origin.as_str().trim_end_matches('/')),
+        None => format!("{SCHEME}://localhost{path}"),
+    }
+}
+
+/// `url`'s place: the app's own pages (the custom scheme: `http://app.localhost`, `app://localhost`; on Linux the
+/// loopback origin) and the loading page, the app's bundled frontend (`tauri://localhost`, `http://tauri.localhost` on
+/// Windows), stay in the app; no other TCP port of this PC is ever the app.
 #[must_use]
 pub fn target(url: &Url) -> Target {
     let host = url.host_str();
+    if is_loopback(url) {
+        return Target::App;
+    }
     match url.scheme() {
         "http" | "https" if host == Some(APP_HOST) || host == Some("tauri.localhost") => Target::App,
         SCHEME | "tauri" if host == Some("localhost") => Target::App,
@@ -133,6 +190,63 @@ pub fn target(url: &Url) -> Target {
         "http" | "https" if host.is_some_and(|host| !is_this_pc(host)) => Target::Outside,
         "mailto" => Target::Outside,
         _ => Target::Refused,
+    }
+}
+
+/// [`target`], with an app's [`RemotePages`] first: they stay in the window, even on a server on this PC (a
+/// development server).
+#[must_use]
+pub fn target_with(url: &Url, remote: Option<&RemotePages>) -> Target {
+    if remote.is_some_and(|pages| pages.contains(url)) { Target::Remote } else { target(url) }
+}
+
+/// Pages of one other origin that stay in the app's window instead of going to the PC's browser
+/// (`ShellConfig::remote_pages`): an app's sign-in to its hosted service, whose last step sends the window back to the
+/// app's own page. Only the listed paths: the rest of that origin is an ordinary web page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemotePages {
+    /// scheme, host and port, e.g. `https://example.com` (no path)
+    origin: Url,
+    /// exact paths, or prefixes ending in `*` (`/users/*`)
+    paths: Vec<String>,
+}
+
+impl RemotePages {
+    /// `origin`: `http(s)://host[:port]`, nothing after the host; `paths`: exact (`/`, `/oauth/authorize`) or a prefix
+    /// ending in `*` (`/users/*`).
+    ///
+    /// # Errors
+    /// The origin is not an http(s) address of a host alone, or a path does not start with `/`.
+    pub fn new(origin: &str, paths: &[&str]) -> Result<Self, String> {
+        let url: Url = origin.parse().map_err(|e| format!("remote origin {origin}: {e}"))?;
+        if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() || url.path() != "/" {
+            return Err(format!(
+                "remote origin {origin}: an http(s) address of a host alone, e.g. https://example.com"
+            ));
+        }
+        if let Some(bad) = paths.iter().find(|path| !path.starts_with('/')) {
+            return Err(format!("remote page {bad}: a path starting with /"));
+        }
+
+        Ok(Self { origin: url, paths: paths.iter().map(ToString::to_string).collect() })
+    }
+
+    /// The origin, as `scheme://host[:port]` (no trailing slash).
+    #[must_use]
+    pub fn origin(&self) -> String {
+        self.origin.as_str().trim_end_matches('/').to_string()
+    }
+
+    /// Whether `url` is one of these pages: the same scheme, host and port, and a listed path.
+    #[must_use]
+    pub fn contains(&self, url: &Url) -> bool {
+        let same = url.scheme() == self.origin.scheme()
+            && url.host_str() == self.origin.host_str()
+            && url.port_or_known_default() == self.origin.port_or_known_default();
+        same && self.paths.iter().any(|path| match path.strip_suffix('*') {
+            Some(prefix) => url.path().starts_with(prefix),
+            None => url.path() == path,
+        })
     }
 }
 
@@ -152,12 +266,57 @@ pub fn open_outside(url: &Url) {
     let _ = std::process::Command::new("xdg-open").arg(url.as_str()).spawn();
 }
 
-/// Shows a finished download selected in Explorer (it is saved in Downloads, as in a browser).
+/// Where downloads are saved ([`crate::ShellConfig::download_folder`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DownloadFolder {
+    /// the user's Downloads, as a browser does
+    #[default]
+    Downloads,
+    /// the user's Documents (an app's own documents: reports, exports)
+    Documents,
+}
+
+/// `name` in `dir`, or the first free `name (2).ext`, `name (3).ext`…, as Windows names a copy; `exists` says whether
+/// a path is taken.
+pub fn free_path(dir: &Path, name: &std::ffi::OsStr, exists: impl Fn(&Path) -> bool) -> std::path::PathBuf {
+    let first = dir.join(name);
+    if !exists(&first) {
+        return first;
+    }
+    let name = Path::new(name);
+    let stem = name.file_stem().unwrap_or_default().to_string_lossy();
+    let ext = name.extension().map(|ext| format!(".{}", ext.to_string_lossy())).unwrap_or_default();
+    // Windows stops long before this many copies of one name
+    (2..10_000).map(|n| dir.join(format!("{stem} ({n}){ext}"))).find(|path| !exists(path)).unwrap_or(first)
+}
+
+/// Shows a finished download selected in Explorer (Linux: the file manager). `/select,"<path>"` as Explorer reads it: Rust would quote the
+/// whole argument (`"/select,C:\…"`) when the path has a space, and Explorer then opened Documents instead.
 pub fn show_download(path: &Path) {
     #[cfg(windows)]
-    let _ = std::process::Command::new("explorer").arg(format!("/select,{}", path.display())).spawn();
+    let _ = {
+        use std::os::windows::process::CommandExt as _;
+        std::process::Command::new("explorer").raw_arg(format!("/select,\"{}\"", path.display())).spawn()
+    };
+    // Linux: the desktop's file manager with the file selected (FileManager1, as GNOME Files, Dolphin and Nemo
+    // offer it), else its folder in whatever opens folders; on a thread, as it waits for D-Bus
     #[cfg(not(windows))]
-    let _ = path;
+    {
+        let path = path.to_path_buf();
+        std::thread::spawn(move || {
+            let uri = Url::from_file_path(&path).map(String::from).unwrap_or_default();
+            let shown = std::process::Command::new("dbus-send")
+                .args(["--session", "--print-reply", "--dest=org.freedesktop.FileManager1", "--type=method_call"])
+                .args(["/org/freedesktop/FileManager1", "org.freedesktop.FileManager1.ShowItems"])
+                .arg(format!("array:string:{uri}"))
+                .arg("string:")
+                .output()
+                .is_ok_and(|out| out.status.success());
+            if !shown && let Some(folder) = path.parent() {
+                let _ = std::process::Command::new("xdg-open").arg(folder).spawn();
+            }
+        });
+    }
 }
 
 /// Runs at the start of every page in the app's windows (Tauri initialization script; it needs no IPC, so the app's
@@ -193,9 +352,38 @@ pub const PAGE_SCRIPT: &str = r#"(() => {
     document.addEventListener('DOMContentLoaded', desktop, { once: true });
 })();"#;
 
+/// Runs at the start of every page in the app's windows, debug builds too: a page's speculation rules
+/// (`<script type="speculationrules">`, e.g. prefetch while the pointer rests on a link) are taken out before the page
+/// has them. WebView2 sends such a prefetch to the network, not to the app's scheme handler, and Chromium resolves
+/// every `*.localhost` to this PC (no `--host-resolver-rules` mapping changes that): a server there answers instead of
+/// the app. With a web server on port 80 of the PC (a local nginx), a link to `/` showed "Welcome to nginx!" in the window.
+/// The parser runs the observer's callback before it runs a `</script>` it has just read, so the rules never apply; a
+/// script that inserts some later has them taken out before any prefetch starts. The `Speculation-Rules` header is
+/// left out of the app's responses (`to_http`). In the app's window nothing is lost: its pages come from PHP inside
+/// the shell, in milliseconds.
+pub const NO_PREFETCH_SCRIPT: &str = r"(() => {
+    const rules = (node) => node.nodeName === 'SCRIPT' && node.type.trim().toLowerCase() === 'speculationrules';
+    new MutationObserver((changes) => {
+        for (const change of changes) {
+            for (const node of change.addedNodes) {
+                if (rules(node)) {
+                    node.remove();
+                }
+            }
+        }
+    }).observe(document, { childList: true, subtree: true });
+})();";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speculation_rules_are_taken_out_wherever_they_are_added() {
+        assert!(NO_PREFETCH_SCRIPT.contains("=== 'speculationrules'"));
+        assert!(NO_PREFETCH_SCRIPT.contains(".observe(document, { childList: true, subtree: true })"));
+        assert!(NO_PREFETCH_SCRIPT.contains("node.remove()"));
+    }
 
     #[test]
     fn the_loading_page_is_told_from_the_apps_pages() {
@@ -225,7 +413,7 @@ mod tests {
 
     #[test]
     fn the_apps_own_pages_and_loading_page_stay_in_the_app() {
-        assert_eq!(target(&url("http://app.localhost/invoices/1.pdf")), Target::App);
+        assert_eq!(target(&url("http://app.localhost/reports/1.pdf")), Target::App);
         assert_eq!(target(&url("app://localhost/admin/")), Target::App);
         assert_eq!(target(&url("http://tauri.localhost/index.html")), Target::App);
         assert_eq!(target(&url("tauri://localhost/index.html")), Target::App);
@@ -239,6 +427,60 @@ mod tests {
         assert_eq!(target(&url("http://127.0.0.2/")), Target::Refused);
         assert_eq!(target(&url("http://admin.localhost/")), Target::Refused);
         assert_eq!(target(&url("app://elsewhere/")), Target::Refused);
+    }
+
+    #[test]
+    fn remote_pages_stay_in_the_window_and_the_rest_of_that_origin_goes_out() {
+        let pages = RemotePages::new("https://hosted.example", &["/", "/users/*", "/oauth/authorize"]).unwrap();
+        let remote = Some(&pages);
+        assert_eq!(target_with(&url("https://hosted.example/"), remote), Target::Remote);
+        assert_eq!(target_with(&url("https://hosted.example/users/login2fa"), remote), Target::Remote);
+        assert_eq!(target_with(&url("https://hosted.example/oauth/authorize?client_id=x"), remote), Target::Remote);
+        assert_eq!(target_with(&url("https://hosted.example/admin/"), remote), Target::Outside);
+        assert_eq!(target_with(&url("http://hosted.example/"), remote), Target::Outside, "another scheme");
+        assert_eq!(target_with(&url("https://hosted.example:8443/"), remote), Target::Outside, "another port");
+        assert_eq!(target_with(&url("https://other.example/"), remote), Target::Outside);
+        assert_eq!(target_with(&url("http://app.localhost/remote/callback"), remote), Target::App);
+        assert_eq!(pages.origin(), "https://hosted.example");
+
+        // a development server on this PC, when it is the configured origin; other ports stay refused
+        let dev = RemotePages::new("http://localhost:8080", &["/oauth/authorize"]).unwrap();
+        assert_eq!(target_with(&url("http://localhost:8080/oauth/authorize"), Some(&dev)), Target::Remote);
+        assert_eq!(target_with(&url("http://localhost:8081/oauth/authorize"), Some(&dev)), Target::Refused);
+
+        assert!(RemotePages::new("https://hosted.example/path", &["/"]).is_err());
+        assert!(RemotePages::new("file:///c:/", &["/"]).is_err());
+        assert!(RemotePages::new("https://hosted.example", &["users"]).is_err());
+    }
+
+    #[test]
+    fn a_taken_name_gets_windows_copy_number() {
+        let dir = Path::new("/docs");
+        let taken = ["/docs/report 1.pdf", "/docs/report 1 (2).pdf", "/docs/notes"];
+        let exists = |path: &Path| taken.iter().any(|t| Path::new(t) == path);
+        assert_eq!(free_path(dir, "new.pdf".as_ref(), exists), Path::new("/docs/new.pdf"));
+        assert_eq!(free_path(dir, "report 1.pdf".as_ref(), exists), Path::new("/docs/report 1 (3).pdf"));
+        assert_eq!(free_path(dir, "notes".as_ref(), exists), Path::new("/docs/notes (2)"));
+    }
+
+    #[test]
+    fn the_windows_address_is_the_loopback_origin_on_linux() {
+        let origin = url("http://127.0.0.1:50000");
+        assert_eq!(
+            rebase(&url("http://app.localhost/remote/callback?code=x&state=y#f"), &origin),
+            Some(url("http://127.0.0.1:50000/remote/callback?code=x&state=y#f"))
+        );
+        assert_eq!(rebase(&url("http://admin.localhost/"), &origin), None);
+        assert_eq!(rebase(&url("https://example.com/"), &origin), None);
+    }
+
+    #[test]
+    fn only_the_apps_own_loopback_port_is_the_app() {
+        let origin = url("http://127.0.0.1:50000");
+        assert!(same_origin(&url("http://127.0.0.1:50000/reports?a=1"), &origin));
+        assert!(!same_origin(&url("http://127.0.0.1:50001/"), &origin), "another server on this PC");
+        assert!(!same_origin(&url("http://localhost:50000/"), &origin), "another host name");
+        assert!(!same_origin(&url("https://127.0.0.1:50000/"), &origin));
     }
 
     #[test]

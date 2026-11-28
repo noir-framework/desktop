@@ -14,5 +14,9 @@ tauri.workspace = true
 serde_json.workspace = true
 iana-time-zone.workspace = true
 
+# Linux: the app's pages over HTTP on loopback instead of the custom scheme (loopback.rs)
+[target.'cfg(not(windows))'.dependencies]
+tiny_http.workspace = true
+
 [lints]
 workspace = true

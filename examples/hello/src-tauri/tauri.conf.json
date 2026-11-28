@@ -21,17 +21,6 @@
       "../build/noirapi.dll": "noirapi.dll",
       "../build/php-win/": "php/",
       "../build/app.phar": "app.phar"
-    },
-    "windows": {
-      "webviewInstallMode": {
-        "type": "downloadBootstrapper"
-      },
-      "nsis": {
-        "installMode": "currentUser",
-        "languages": ["English"],
-        "displayLanguageSelector": false,
-        "installerHooks": "../build/windows/hooks.nsh"
-      }
     }
   }
 }

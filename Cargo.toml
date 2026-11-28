@@ -24,6 +24,8 @@ getrandom = "0.3"
 iana-time-zone = "0.1.65"
 cc = "1.11.3"
 sha2 = "0.10.9"
+# Linux: the app's pages over HTTP on loopback (noirapi-shell loopback.rs)
+tiny_http = "0.12"
 
 # The Rust half of the quality gate (build/scripts/gate.sh): clippy pedantic, warnings are errors (-D warnings),
 # no unsafe code outside the module that calls the embedded PHP (noirapi-shell-php's embed::ffi, each call with a

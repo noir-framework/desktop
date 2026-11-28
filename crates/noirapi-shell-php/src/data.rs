@@ -6,6 +6,11 @@
 //! <base>\logs\    Tracy, php.log (+ php.previous.log): PHP's errors and the shell's line per request
 //! <base>\temp\    work files; emptied when the build changes
 //! ```
+//!
+//! History:
+//! - CHANGES 2026-11-28: `data\secret.key` is kept encrypted with Windows' DPAPI (for this Windows user); a plain key
+//!   from an earlier version is encrypted the first time it is read. A key that cannot be read is set aside, never
+//!   overwritten; the file is replaced whole (written beside it, then renamed).
 
 use std::fmt::Write as _;
 use std::fs;
@@ -16,6 +21,8 @@ use std::path::{Path, PathBuf};
 const BUILD_ID_FILE: &str = ".build-id";
 /// Bytes of randomness in a new secret (64 hex characters).
 const SECRET_BYTES: usize = 32;
+/// How `data\secret.key` starts when it holds the secret encrypted with DPAPI (then the blob, as hex).
+const PROTECTED: &str = "dpapi:";
 
 /// One app's writable root.
 #[derive(Debug, Clone)]
@@ -50,6 +57,13 @@ impl DataDir {
         self.base.join("temp")
     }
 
+    /// OPcache's file cache (`temp\opcache`): compiled code kept between launches, emptied with `temp\` for a new
+    /// build.
+    #[must_use]
+    pub fn opcache(&self) -> PathBuf {
+        self.temp().join("opcache")
+    }
+
     /// Creates `data\`, `logs\`, `temp\` and the app's own folders under `data\` (`extra`, e.g. `storage`); empties
     /// `temp\` when `build_id` differs from the one recorded there (a new version may not read an old one's work
     /// files). An empty `build_id` always empties it.
@@ -65,6 +79,7 @@ impl DataDir {
             fs::write(temp.join(BUILD_ID_FILE), build)?;
         }
 
+        fs::create_dir_all(self.opcache())?;
         fs::create_dir_all(self.logs())?;
         fs::create_dir_all(self.data())?;
         for dir in extra {
@@ -74,21 +89,66 @@ impl DataDir {
         Ok(())
     }
 
-    /// The app's signing key: made once per installation, kept in `data\secret.key`. A file holding less than 64
-    /// characters is replaced.
+    /// The app's signing key: made once per installation, kept in `data\secret.key`. On Windows the file holds it
+    /// encrypted with DPAPI for the current Windows user (`dpapi:<hex>`): a copy of the file is no use on another
+    /// account or PC. A plain key (an earlier version, or another OS) is kept and, on Windows, encrypted in place. A
+    /// file that holds neither (DPAPI cannot open it: another Windows account, a password an administrator reset) is
+    /// set aside as `secret.key.unreadable-<unix time>`, never overwritten, and a new key is made: what the old key
+    /// protected may still be recovered with it. The file is replaced whole (written beside it, then renamed), so a
+    /// crash while writing cannot leave half a key.
+    ///
+    /// # Errors
+    /// The file cannot be read (other than missing) or written, or DPAPI refuses (then the app does not start: it says
+    /// so).
     pub fn secret(&self) -> io::Result<String> {
         let file = self.data().join("secret.key");
-        if let Ok(secret) = fs::read_to_string(&file) {
-            let secret = secret.trim().to_string();
-            if secret.len() >= SECRET_BYTES * 2 {
-                return Ok(secret);
+        // only a missing file means "no key yet": one that cannot be read now (locked, no access) stops the start
+        // instead of being replaced
+        let stored = match fs::read(&file) {
+            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(e),
+        };
+        let stored = stored.trim();
+        let secret = match stored.strip_prefix(PROTECTED) {
+            Some(blob) => from_hex(blob)
+                .and_then(|blob| dpapi::unprotect(&blob).ok())
+                .and_then(|plain| String::from_utf8(plain).ok()),
+            None => Some(stored.to_string()),
+        };
+        if let Some(secret) = secret.filter(|secret| secret.len() >= SECRET_BYTES * 2) {
+            if cfg!(windows) && !stored.starts_with(PROTECTED) {
+                Self::store(&file, &secret)?;
             }
+            return Ok(secret);
+        }
+        if !stored.is_empty() {
+            let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            fs::rename(&file, file.with_file_name(format!("secret.key.unreadable-{since}")))?;
         }
 
         let secret = random_hex(SECRET_BYTES)?;
-        fs::write(&file, &secret)?;
+        Self::store(&file, &secret)?;
 
         Ok(secret)
+    }
+
+    /// Writes the secret: encrypted where the OS can (DPAPI on Windows), plain elsewhere; to a file beside it first,
+    /// renamed over it once complete.
+    fn store(file: &Path, secret: &str) -> io::Result<()> {
+        let content = match dpapi::protect(secret.as_bytes())? {
+            Some(blob) => format!("{PROTECTED}{}", to_hex(&blob)),
+            None => secret.to_string(),
+        };
+        let next = file.with_file_name("secret.key.new");
+        fs::write(&next, content)?;
+        // no DPAPI outside Windows: readable by this user only, as an SSH key is
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(&next, fs::Permissions::from_mode(0o600))?;
+        }
+        fs::rename(&next, file)
     }
 }
 
@@ -97,10 +157,146 @@ pub fn random_hex(bytes: usize) -> io::Result<String> {
     let mut buf = vec![0u8; bytes];
     getrandom::fill(&mut buf).map_err(|e| io::Error::other(e.to_string()))?;
 
-    Ok(buf.iter().fold(String::with_capacity(bytes * 2), |mut hex, b| {
+    Ok(to_hex(&buf))
+}
+
+fn to_hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut hex, b| {
         let _ = write!(hex, "{b:02x}");
         hex
-    }))
+    })
+}
+
+/// Lowercase or uppercase hex to bytes; `None` for anything else.
+fn from_hex(hex: &str) -> Option<Vec<u8>> {
+    if hex.len() % 2 != 0 {
+        return None;
+    }
+    (0..hex.len()).step_by(2).map(|at| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok()).collect()
+}
+
+/// Windows' Data Protection API, for the current user: what one Windows account encrypts, only it can decrypt, and
+/// only on this PC (its key comes from the account's logon secret). Nothing to keep or ask for.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod dpapi {
+    use std::ffi::c_void;
+    use std::io;
+    use std::ptr;
+
+    #[repr(C)]
+    struct Blob {
+        len: u32,
+        data: *mut u8,
+    }
+
+    /// no prompt, ever: the shell has no window for one yet
+    const CRYPTPROTECT_UI_FORBIDDEN: u32 = 0x1;
+    /// ties the blob to this purpose, so another program's DPAPI blob of the same user is not taken for it
+    const ENTROPY: &[u8] = b"noirapi-desktop secret.key";
+
+    #[link(name = "crypt32")]
+    unsafe extern "system" {
+        fn CryptProtectData(
+            data_in: *const Blob,
+            description: *const u16,
+            entropy: *const Blob,
+            reserved: *mut c_void,
+            prompt: *mut c_void,
+            flags: u32,
+            data_out: *mut Blob,
+        ) -> i32;
+        fn CryptUnprotectData(
+            data_in: *const Blob,
+            description: *mut *mut u16,
+            entropy: *const Blob,
+            reserved: *mut c_void,
+            prompt: *mut c_void,
+            flags: u32,
+            data_out: *mut Blob,
+        ) -> i32;
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LocalFree(memory: *mut c_void) -> *mut c_void;
+    }
+
+    fn blob(bytes: &[u8]) -> io::Result<Blob> {
+        let len = u32::try_from(bytes.len()).map_err(|_| io::Error::other("too much data for DPAPI"))?;
+        Ok(Blob { len, data: bytes.as_ptr().cast_mut() })
+    }
+
+    /// Copies DPAPI's output and frees it (`LocalFree`, as the API says).
+    fn take(out: &Blob) -> Vec<u8> {
+        let len = usize::try_from(out.len).unwrap_or(0);
+        // SAFETY: DPAPI returned `len` bytes at `data` (LocalAlloc'd); they are copied, then freed once
+        let bytes = unsafe { std::slice::from_raw_parts(out.data, len) }.to_vec();
+        // SAFETY: memory DPAPI allocated for this call's output, freed once
+        unsafe { LocalFree(out.data.cast()) };
+        bytes
+    }
+
+    /// `plain` encrypted for the current Windows user.
+    pub fn protect(plain: &[u8]) -> io::Result<Option<Vec<u8>>> {
+        let (input, entropy) = (blob(plain)?, blob(ENTROPY)?);
+        let mut out = Blob { len: 0, data: ptr::null_mut() };
+        // SAFETY: input and entropy point at slices alive for the call (DPAPI only reads them); out receives a buffer
+        // DPAPI allocates, which take() frees
+        let ok = unsafe {
+            CryptProtectData(
+                &raw const input,
+                ptr::null(),
+                &raw const entropy,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &raw mut out,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::other(format!("DPAPI could not protect the key: {}", io::Error::last_os_error())));
+        }
+
+        Ok(Some(take(&out)))
+    }
+
+    /// The plain bytes of a blob [`protect`] made for this Windows user.
+    pub fn unprotect(protected: &[u8]) -> io::Result<Vec<u8>> {
+        let (input, entropy) = (blob(protected)?, blob(ENTROPY)?);
+        let mut out = Blob { len: 0, data: ptr::null_mut() };
+        // SAFETY: as in protect(); no description is asked for
+        let ok = unsafe {
+            CryptUnprotectData(
+                &raw const input,
+                ptr::null_mut(),
+                &raw const entropy,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &raw mut out,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::other(format!("DPAPI could not open the key: {}", io::Error::last_os_error())));
+        }
+
+        Ok(take(&out))
+    }
+}
+
+/// No DPAPI outside Windows: the key stays plain (the Linux tests).
+#[cfg(not(windows))]
+mod dpapi {
+    use std::io;
+
+    #[allow(clippy::unnecessary_wraps)]
+    pub fn protect(_plain: &[u8]) -> io::Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+
+    pub fn unprotect(_protected: &[u8]) -> io::Result<Vec<u8>> {
+        Err(io::Error::other("DPAPI is Windows' only"))
+    }
 }
 
 /// `\\?\C:\…` → `C:\…`. Tauri's resource dir on Windows is a verbatim ("extended-length") path, which PHP cannot
@@ -135,6 +331,54 @@ mod tests {
         assert_eq!(plain(Path::new(r"\\?\UNC\server\share\app")), PathBuf::from(r"\\server\share\app"));
         assert_eq!(plain(Path::new(r"C:\App")), PathBuf::from(r"C:\App"));
         assert_eq!(plain(Path::new("/opt/app")), PathBuf::from("/opt/app"));
+    }
+
+    #[test]
+    fn the_secret_is_made_once_and_kept() {
+        let base = scratch("secret");
+        let dir = DataDir::new(&base);
+        dir.prepare("b", &[]).unwrap();
+
+        let secret = dir.secret().unwrap();
+        assert_eq!(secret.len(), 64);
+        assert_eq!(dir.secret().unwrap(), secret, "kept");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = fs::metadata(dir.data().join("secret.key")).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "readable by this user only");
+        }
+        // outside Windows it is stored plain (on Windows: dpapi:<hex>, checked on Windows)
+        assert_eq!(fs::read_to_string(dir.data().join("secret.key")).unwrap(), secret);
+
+        let set_aside = || {
+            let mut kept: Vec<String> = fs::read_dir(dir.data())
+                .unwrap()
+                .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+                .filter(|name| name.starts_with("secret.key.unreadable-"))
+                .map(|name| fs::read_to_string(dir.data().join(name)).unwrap())
+                .collect();
+            kept.sort();
+            kept
+        };
+        fs::write(dir.data().join("secret.key"), "short").unwrap();
+        assert_ne!(dir.secret().unwrap(), "short", "a broken file gets a new key");
+        assert_eq!(set_aside(), ["short"], "and is kept, not overwritten");
+        std::thread::sleep(std::time::Duration::from_millis(1100)); // the set-aside name has the time in seconds
+        fs::write(dir.data().join("secret.key"), "dpapi:zz").unwrap();
+        assert_eq!(dir.secret().unwrap().len(), 64, "a blob that does not open gets a new key");
+        assert_eq!(set_aside(), ["dpapi:zz", "short"]);
+        assert!(!dir.data().join("secret.key.new").exists(), "nothing left over from writing");
+
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn hex_round_trips() {
+        assert_eq!(from_hex(&to_hex(&[0, 1, 0xab, 0xff])), Some(vec![0, 1, 0xab, 0xff]));
+        assert_eq!(from_hex("ABcd"), Some(vec![0xab, 0xcd]));
+        assert_eq!(from_hex("abc"), None);
+        assert_eq!(from_hex("zz"), None);
     }
 
     #[test]

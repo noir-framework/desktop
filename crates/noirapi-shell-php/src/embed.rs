@@ -22,6 +22,10 @@
 //!
 //! History:
 //! - CREATED 2026-11-28: PHP inside the shell's own process, replacing a `php -S` child process.
+//! - CHANGES 2026-11-28: OPcache per install and with a file cache ([`EmbedOptions::all_settings`]): a second install
+//!   (another app on the shell, another copy) running at the same time died at start ("Opcode handlers are unusable
+//!   due to ASLR": Windows' OPcache memory is named per user and PHP build, so it was shared); later launches load the
+//!   compiled code from `temp\opcache` instead of compiling it again.
 //! - CHANGES 2026-11-28: PHP is reached through `noirapi.dll`'s table (`ffi::load`) instead of being linked into the
 //!   exe, so it is loaded only after the integrity check; `noirapi.dll` next to the exe, `php8ts.dll` preloaded from
 //!   `php\`.
@@ -75,10 +79,15 @@ pub struct EmbedOptions {
     pub settings: Vec<String>,
     /// what `getenv()` answers besides `CONFIG` and `NOIRAPI_DATA`, e.g. the app's secret
     pub env: Vec<(String, String)>,
+    /// this start of the shell, random (`NOIRAPI_LAUNCH_ID`): an app tells by it that the app was started again since
+    /// a session began, e.g. to ask for the password again (noirapi's `LaunchLock`)
+    pub launch_id: String,
     /// request threads on a thread-safe build
     pub threads: usize,
-    /// `$_SERVER['SERVER_NAME']` (the window's host: `app.localhost`)
+    /// `$_SERVER['SERVER_NAME']` (the window's host: `app.localhost`; `127.0.0.1` on Linux)
     pub host: String,
+    /// `$_SERVER['SERVER_PORT']` (80; the loopback port on Linux)
+    pub port: u16,
     /// how long starting PHP may take
     pub start_timeout: Duration,
     /// where the files PHP hands over (`X-Noirapi-File`, [`crate::files`]) may be: the writable root's `data\` and
@@ -91,7 +100,8 @@ pub struct EmbedOptions {
 
 impl EmbedOptions {
     /// The layout of an installed app: `<install>\noirapi.dll` (next to the exe), `<install>\php\` (`php8ts.dll`, the
-    /// extensions' DLLs), `<install>\php\ext\`, `<install>\app.phar`.
+    /// extensions' DLLs), `<install>\php\ext\`, `<install>\app.phar`. On Linux `libnoirapi.so`, `php/libphp.so`,
+    /// `php/ext/<name>.so` and the libraries they load in `php/lib/`.
     #[must_use]
     pub fn bundled(install_dir: &Path, data: DataDir, config_name: &str) -> Self {
         let install_dir = plain(install_dir);
@@ -102,7 +112,9 @@ impl EmbedOptions {
 
         Self {
             bridge: install_dir.join(BRIDGE_FILE),
-            preload: if cfg!(windows) { vec![php_dir.join("php8ts.dll")] } else { Vec::new() },
+            // the app's own PHP, by its full path, before the bridge: the bridge's import (php8ts.dll; libphp.so, matched
+            // by its soname) is then this one, never a library of that name found elsewhere
+            preload: vec![php_dir.join(if cfg!(windows) { "php8ts.dll" } else { "libphp.so" })],
             php_dir: Some(php_dir.clone()),
             extension_dir: Some(php_dir.join("ext")),
             script: install_dir.join("app.phar"),
@@ -111,8 +123,10 @@ impl EmbedOptions {
             config_name: config_name.to_string(),
             settings: Vec::new(),
             env: Vec::new(),
+            launch_id: launch_id(),
             threads: 4,
             host: "app.localhost".to_string(),
+            port: 80,
             start_timeout: Duration::from_secs(20),
             file_roots,
             cwd,
@@ -126,35 +140,77 @@ impl EmbedOptions {
     }
 
     /// Every setting PHP starts with, in order (PHP keeps the last of a name): the shell's defaults, the extensions,
-    /// the writable folders, the app's.
+    /// the writable folders, OPcache's place, the app's.
+    ///
+    /// OPcache, on Windows, keeps its memory in a mapping named per user and PHP build, so two installs running at once
+    /// (two apps on the shell, two copies of one) would find each other's, mapped at another address, and PHP stops
+    /// ("Opcode handlers are unusable due to ASLR"). So each install has its own (`opcache.cache_id`, from its install
+    /// and data folders): the same install started twice shares it, as php-fpm's workers would. Should a mapping still
+    /// not fit, `opcache.file_cache_fallback` uses the file cache instead of stopping. The file cache
+    /// (`opcache.file_cache`, `temp\opcache`) also serves every launch after the first: the compiled code is loaded,
+    /// not compiled again; a new build empties `temp\`, so it never holds another build's code.
     #[must_use]
     pub fn all_settings(&self) -> Vec<String> {
         let mut settings = default_settings();
         if let Some(dir) = &self.extension_dir {
-            settings.push(format!("extension_dir={}", dir.display()));
+            settings.push(path_setting("extension_dir", dir));
             settings.extend(bundled_extensions(dir).into_iter().map(|name| format!("extension={name}")));
         }
         let temp = self.data.temp();
-        settings.push(format!("upload_tmp_dir={}", temp.display()));
-        settings.push(format!("sys_temp_dir={}", temp.display()));
+        settings.push(path_setting("upload_tmp_dir", &temp));
+        settings.push(path_setting("sys_temp_dir", &temp));
+        settings.push(path_setting("opcache.file_cache", &self.data.opcache()));
+        if cfg!(windows) {
+            settings.push(format!("opcache.cache_id={}", self.cache_id()));
+            settings.push("opcache.file_cache_fallback=1".to_string());
+        }
         settings.extend(self.settings.iter().cloned());
 
         settings
     }
 
+    /// This install's OPcache name ([`Self::all_settings`]): FNV-1a of its install and data folders (case-insensitive,
+    /// as Windows paths are), 16 hex digits.
+    #[must_use]
+    pub fn cache_id(&self) -> String {
+        let key = format!("{}|{}", self.docroot.display(), self.data.base().display()).to_lowercase();
+        let hash = key
+            .bytes()
+            .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3));
+
+        format!("{hash:016x}")
+    }
+
     /// What `getenv()` answers: `CONFIG`, `NOIRAPI_DATA`, an empty `NOIRAPI_ROOT` (the code root is the archive, never
-    /// a stray variable of the PC), then the app's.
+    /// a stray variable of the PC), `NOIRAPI_LAUNCH_ID`, then the app's.
     #[must_use]
     pub fn environment(&self) -> Vec<(String, String)> {
         let mut env = vec![
             ("CONFIG".to_string(), self.config_name.clone()),
             ("NOIRAPI_DATA".to_string(), self.data.base().display().to_string()),
             ("NOIRAPI_ROOT".to_string(), String::new()),
+            ("NOIRAPI_LAUNCH_ID".to_string(), self.launch_id.clone()),
         ];
         env.extend(self.env.iter().cloned());
 
         env
     }
+}
+
+/// A path setting, quoted: PHP's INI parser takes `(`, `)`, `&`, `|`, `!`, `~`, `^` and `{}` in an unquoted value for
+/// an expression, so an install folder named after a product like "Acme (Beta)", or a Windows user name with such a
+/// character, silently gave PHP a wrong `extension_dir` (no extension loaded). Windows paths hold no `"`.
+fn path_setting(name: &str, path: &Path) -> String {
+    format!("{name}=\"{}\"", path.display())
+}
+
+/// A new random id for this start of the shell (16 bytes as hex). Should the OS have no random bytes, the time and the
+/// process id still tell one start from the next.
+fn launch_id() -> String {
+    crate::data::random_hex(16).unwrap_or_else(|_| {
+        let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        format!("{nanos:x}{:x}", std::process::id())
+    })
 }
 
 /// A request for the app, as the window sent it.
@@ -223,6 +279,7 @@ struct Site {
     script: CString,
     docroot: String,
     host: String,
+    port: u16,
     file_roots: Vec<PathBuf>,
 }
 
@@ -253,6 +310,9 @@ impl Php {
             return Err(fail("PHP was already started in this process.".to_string()));
         }
         open_log(&options.data, &log_file).map_err(|e| fail(format!("creating the log: {e}")))?;
+        // OPcache's file cache must exist, or OPcache turns it off (DataDir::prepare makes it too)
+        let opcache = options.data.opcache();
+        fs::create_dir_all(&opcache).map_err(|e| fail(format!("creating {}: {e}", opcache.display())))?;
         if let Some(dir) = &options.php_dir {
             ffi::use_dll_dir(dir).map_err(fail)?;
         }
@@ -276,6 +336,7 @@ impl Php {
             script: cstring(&options.script.display().to_string()).map_err(fail)?,
             docroot: options.docroot.display().to_string(),
             host: options.host.clone(),
+            port: options.port,
             file_roots: options.file_roots.clone(),
         });
         let threads = if ffi::is_zts(api) { options.threads.max(1) } else { 1 };
@@ -451,7 +512,7 @@ impl Prepared {
             ("SERVER_PROTOCOL".into(), "HTTP/1.1".into()),
             ("SERVER_NAME".into(), site.host.clone()),
             ("SERVER_ADDR".into(), "127.0.0.1".into()),
-            ("SERVER_PORT".into(), "80".into()),
+            ("SERVER_PORT".into(), site.port.to_string()),
             ("REMOTE_ADDR".into(), "127.0.0.1".into()),
             ("REMOTE_PORT".into(), "0".into()),
         ];
@@ -887,13 +948,47 @@ mod tests {
         let default = settings.iter().position(|s| s == "memory_limit=512M").unwrap();
         let app = settings.iter().position(|s| s == "memory_limit=1G").unwrap();
         assert!(default < app, "PHP keeps the last setting of a name");
-        assert!(settings.contains(&"upload_tmp_dir=/tmp/x/temp".to_string()));
+        assert!(settings.contains(&"upload_tmp_dir=\"/tmp/x/temp\"".to_string()));
+        assert!(settings.contains(&"opcache.file_cache=\"/tmp/x/temp/opcache\"".to_string()));
 
         options.env.push(("APP_SECRET".to_string(), "s".to_string()));
         let env = options.environment();
         assert_eq!(env[0], ("CONFIG".to_string(), "app.desktop".to_string()));
         assert!(env.contains(&("NOIRAPI_ROOT".to_string(), String::new())));
         assert!(env.contains(&("APP_SECRET".to_string(), "s".to_string())));
+        let launch = env.iter().find(|(k, _)| k == "NOIRAPI_LAUNCH_ID").map(|(_, v)| v.clone()).unwrap();
+        assert_eq!(launch.len(), 32);
+        assert_eq!(launch, options.launch_id);
+    }
+
+    #[test]
+    fn paths_are_quoted_for_the_ini_parser() {
+        let mut options =
+            EmbedOptions::bundled(Path::new("/opt/Acme (Beta)"), DataDir::new(Path::new("/home/a&b")), "a");
+        options.extension_dir = Some(PathBuf::from("/opt/Acme (Beta)/php/ext"));
+        let settings = options.all_settings();
+        assert!(settings.contains(&"extension_dir=\"/opt/Acme (Beta)/php/ext\"".to_string()));
+        assert!(settings.contains(&"sys_temp_dir=\"/home/a&b/temp\"".to_string()));
+    }
+
+    #[test]
+    fn each_start_has_its_own_launch_id() {
+        let data = || DataDir::new(Path::new("/tmp/x"));
+        let one = EmbedOptions::bundled(Path::new("/opt/app"), data(), "a").launch_id;
+        let two = EmbedOptions::bundled(Path::new("/opt/app"), data(), "a").launch_id;
+        assert_ne!(one, two);
+        assert!(one.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn each_install_has_its_own_opcache() {
+        let options =
+            |install: &str, data: &str| EmbedOptions::bundled(Path::new(install), DataDir::new(Path::new(data)), "a");
+        let one = options("/opt/one", "/data/one").cache_id();
+        assert_eq!(one.len(), 16);
+        assert_eq!(one, options("/OPT/One", "/data/ONE").cache_id(), "Windows paths: case does not matter");
+        assert_ne!(one, options("/opt/two", "/data/one").cache_id());
+        assert_ne!(one, options("/opt/one", "/data/two").cache_id());
     }
 
     #[test]
@@ -902,6 +997,7 @@ mod tests {
             script: cstring("/opt/app/app.phar").unwrap(),
             docroot: "/opt/app".into(),
             host: "app.localhost".into(),
+            port: 80,
             file_roots: Vec::new(),
         };
         let request = Request {

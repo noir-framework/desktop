@@ -107,7 +107,7 @@ switch ($path) {
         break;
     case '/probe/file':
         header('Content-Type: application/pdf');
-        header('Content-Disposition: inline; filename="statement.pdf"');
+        header('Content-Disposition: inline; filename="report.pdf"');
         header('Content-Length: 12345');
         header('X-Noirapi-File: ' . $_GET['path']);
         break;
@@ -127,9 +127,11 @@ fn fixture() -> &'static Fixture {
         let script = app(&root);
         let data = DataDir::new(&root.join("data"));
         data.prepare("test", &["storage"]).unwrap();
-        fs::write(data.data().join("storage/statement.pdf"), statement()).unwrap();
+        fs::write(data.data().join("storage/report.pdf"), report()).unwrap();
         let mut options = EmbedOptions::bundled(&root, data, "app.desktop");
         options.php_dir = None;
+        // the system's libphp (the bridge links it), not an installed php/libphp.so
+        options.preload = Vec::new();
         options.bridge = bridge();
         options.extension_dir = None;
         options.script = script;
@@ -143,7 +145,7 @@ fn fixture() -> &'static Fixture {
 }
 
 /// The bytes of the file the shell sends in the hand-over tests.
-fn statement() -> Vec<u8> {
+fn report() -> Vec<u8> {
     (0..1000u32).map(|i| u8::try_from(i % 256).unwrap()).collect()
 }
 
@@ -308,7 +310,7 @@ fn the_shared_router_serves_static_files_and_the_spa_inside_the_shell() {
     assert_eq!(response.header("Cache-Control"), Some("public, max-age=31536000, immutable"));
     assert_eq!(text(&response), "body{}");
 
-    let response = call(Request::get("/admin/statements/42"));
+    let response = call(Request::get("/admin/reports/42"));
     assert_eq!(text(&response), "<p>spa</p>");
 
     assert_eq!(call(Request::get("/../etc/passwd")).status, 200, "never a file outside htdocs: the app answers");
@@ -317,23 +319,23 @@ fn the_shared_router_serves_static_files_and_the_spa_inside_the_shell() {
 #[test]
 fn the_shell_sends_the_files_php_hands_over() {
     let root = &fixture().root;
-    let inside = root.join("data/data/storage/statement.pdf");
+    let inside = root.join("data/data/storage/report.pdf");
     let ask = |path: &Path, headers: Vec<(String, String)>| {
         call(Request { headers, ..Request::get(&format!("/probe/file?path={}", path.display())) })
     };
 
     let response = ask(&inside, vec![]);
     assert_eq!(response.status, 200);
-    assert_eq!(response.body, statement());
+    assert_eq!(response.body, report());
     assert_eq!(response.header("Content-Length"), Some("1000"), "the file's, not PHP's");
     assert_eq!(response.header("Content-Type"), Some("application/pdf"));
-    assert_eq!(response.header("Content-Disposition"), Some("inline; filename=\"statement.pdf\""));
+    assert_eq!(response.header("Content-Disposition"), Some("inline; filename=\"report.pdf\""));
     assert_eq!(response.header("X-Noirapi-File"), None, "the path never reaches the window");
     let etag = response.header("ETag").unwrap().to_string();
 
     let response = ask(&inside, vec![("Range".into(), "bytes=10-19".into())]);
     assert_eq!(response.status, 206);
-    assert_eq!(response.body, statement()[10..20]);
+    assert_eq!(response.body, report()[10..20]);
     assert_eq!(response.header("Content-Range"), Some("bytes 10-19/1000"));
 
     let response = ask(&inside, vec![("Range".into(), "bytes=5000-".into())]);
@@ -354,6 +356,7 @@ fn php_runs_once_per_process() {
     let data = DataDir::new(&std::env::temp_dir().join("noirapi-shell-embed-second"));
     let mut options = EmbedOptions::bundled(&fixture().root, data, "app.desktop");
     options.php_dir = None;
+    options.preload = Vec::new();
     options.bridge = bridge();
     options.script = fixture().root.join("htdocs/router.php");
     let error = Php::start(&options).unwrap_err();

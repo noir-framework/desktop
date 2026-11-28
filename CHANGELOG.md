@@ -1,5 +1,73 @@
 # Changelog
 
+## Unreleased
+
+- **`DEB_PACKAGE` in desktop.conf** (Linux): the .deb's package name, e.g. `myapp`. Tauri always names it
+  kebab-case of `productName` ("MyApp" -> `my-app`) with no setting for it, and `productName` must stay
+  (install folder, menu entry, the Windows installer), so `build-linux.sh` rewrites the finished package's control file.
+  `dist/` keeps only the newest .deb.
+- **Linux: the app's pages over loopback HTTP with a token** (`loopback.rs`). WebKitGTK keeps no cookies on a custom
+  scheme, follows no redirect from it and crashes on an upload's body there, so on Linux the window reaches PHP over
+  `http://127.0.0.1:<the app's port>`, guarded by a token made at each start (an `HttpOnly` cookie set by the first
+  page; 403 without it, 421 for another `Host`). Checked in WSLg: cookies (kept across a restart), redirects, uploads,
+  a PDF and a download work. Windows is unchanged. Also for Linux: extensions as `<name>.so`, `SERVER_PORT` from the
+  port, downloads in the XDG folder (else `~/Downloads`, `~/Documents`) shown in the file manager, the loading page's
+  "painted" signal on `app://`. `docs/linux-notes.md`.
+- **PHP for Linux, compiled from php.net's source** (`build/docker/php-linux.Dockerfile`, php.net publishes no Linux
+  binaries): 8.5.13 thread-safe, embed `libphp.so`, the same built-ins as Windows, optional extensions as `<name>.so`;
+  `php-linux-pick.sh` bundles an app's extensions and every library they load into `php/lib` (rpath `$ORIGIN`). The
+  shell preloads `php/libphp.so` as it does `php8ts.dll`. Still to do for a Linux release: a Linux path in `build.sh`
+  (.deb/AppImage), message boxes.
+- **Downloads in Documents, and Explorer on the file.** `ShellConfig::download_folder(DownloadFolder::Documents)` saves
+  downloads in the user's Documents (the known folder, so a redirected or OneDrive one), with " (2)", " (3)"… when
+  the name is taken; the default stays Downloads. Explorer now opens the download's folder with it selected: with a
+  space in the path, Rust quoted the whole `/select,…` argument and Explorer opened Documents instead.
+- **PDFs in document windows.** A `target=_blank` link to the app's own page opened a window that WebView2 loaded
+  itself, around the scheme handler: with a web server on port 80 a PDF link showed nginx's "404 Not Found". The
+  shell now refuses WebView2's new window and opens the document window itself, after the click's event has returned;
+  it loads its page through the scheme like the main window (same environment and profile, so still signed in).
+- **One build at a time.** `build.sh` holds a lock on the shared target volume for the whole container step: two apps
+  built at once deleted each other's `bundle/` while makensis ran ("failed to bundle project: No such file or
+  directory") and could copy the other app's exe or installer. A second build says it is waiting, then runs.
+- **`ShellConfig::title`.** The windows' title (title bar, taskbar) can be the app's own name instead of the
+  installer's `productName`, which is also the install folder: a side-by-side test install "Acme (test)" still says
+  "Acme". Document windows start with it, then take their document's title.
+- **`data\secret.key` under DPAPI.** The per-install key is kept encrypted for the current Windows user
+  (`dpapi:<hex>`): a copied data folder is no use on another account or PC. A plain key from an earlier version is
+  encrypted in place on the first start. A key that cannot be read is set aside (`secret.key.unreadable-<time>`),
+  never overwritten; the file is replaced whole (written beside it, then renamed).
+- **`ShellConfig::remote_pages(origin, paths)`.** Chosen pages of the app's hosted service (its sign-in) stay in the
+  window; the rest of that origin, and new windows for them, open in the PC's browser.
+- **`APP_BUILD_*` at build time.** `build.sh` passes every `APP_BUILD_*` variable into the build, where the app's crate
+  reads it with `option_env!()` (e.g. a test build pointed at a development server).
+- **Only the app in its window.** A page's speculation rules (prefetch on hover) are taken out, in every window and
+  in debug builds too, and the `Speculation-Rules` header is left out of PHP's responses: WebView2 sent their prefetch to
+  the network instead of the app's scheme, where a server on the PC answered. With a web server on port 80
+  (here a local nginx), the logo's link to `/` showed "Welcome to nginx!" in the window. The README no longer suggests such rules.
+- **Install folders with `(`, `)`, `&` and the like.** The path settings PHP starts with (`extension_dir`, `upload_tmp_dir`,
+  `sys_temp_dir`, `opcache.file_cache`) are quoted: PHP's INI parser read those characters in an unquoted value as an
+  expression, so an app named e.g. "Acme (Beta)" (its install folder), or a Windows user name with such a character,
+  got no extensions at all and failed on its first database call.
+- **`NOIRAPI_LAUNCH_ID`.** `getenv()` answers a random id made at each start of the shell, so an app can tell that it
+  was started again since a session began: noirapi's `LaunchLock` uses it to ask for the password again after a restart,
+  when the app asks for that.
+- **Microsoft Edge WebView2 at install.** The installer hooks look for WebView2 at every install and update and, when
+  it is missing, download Microsoft's setup with Windows' own downloader (HTTPS) and run it for the current user;
+  Retry or Cancel when that fails. Tauri's own step is off: from a Linux build its download (Debian's NSISdl) cannot
+  use HTTPS, and it took a leftover version `0.0.0.0` for installed.
+- **WebView2 at launch.** A message box instead of a silent exit when WebView2 is missing (OK opens Microsoft's setup),
+  when the window cannot be built with it, or when the window has not loaded or painted a page within 20 s.
+- **Two installs at once.** Each install has its own OPcache (`opcache.cache_id` from its folders): a second one
+  running at the same time (another app on the shell, another copy) died at start with "Opcode handlers are unusable
+  due to ASLR". Should a cache still not fit, `opcache.file_cache_fallback` uses the file cache instead.
+- **Faster starts.** OPcache's file cache (`temp\opcache`, emptied with `temp\` for a new build): every launch after
+  the first loads the compiled code instead of compiling it.
+- **Faster requests.** `app.phar` has no phar signature any more and PHP runs with `phar.require_hash=0`: PHP checked
+  the signature by hashing the whole archive on every request (~27 ms for 30 MB, ~1.2 ms without). The launch check
+  of the file's SHA-256 (`ShellConfig::sealed`) covers it.
+- **One installer config.** `build/scripts/tauri-config.php` gives every app the installer settings (per-user install,
+  the hooks, the WebView2 step); an app's `tauri.conf.json` keeps only its own details and may override any of them.
+
 ## 0.1.0 (2026-11-28)
 
 The first release. Windows x64.

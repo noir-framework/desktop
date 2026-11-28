@@ -11,7 +11,7 @@
 #   app/       APP_ROOT's STAGE_PATHS; with a composer.json, a production vendor/ (composer install --no-dev
 #              --classmap-authoritative); htdocs/router.php (build/templates/router.php); the desktop config;
 #              prebuilt/ (noirapi prebuild) when the app is on noirapi/framework
-#   app.phar   all of it, signed (build-phar.php)
+#   app.phar   all of it (build-phar.php; no phar signature: the shell checks the file's SHA-256 at launch)
 #   build-id   compiled into the shell: temp\ is emptied when it changes
 #
 # noirapi/framework normally comes from Packagist. While the framework is changed alongside the app it may come from a
@@ -134,7 +134,7 @@ if [ -f "$CONSOLE" ]; then
 fi
 
 echo "== app.phar"
-"$PHP_BIN" -d phar.readonly=0 "$SHELL_REPO/build/scripts/build-phar.php" "$OUT" "$DESKTOP/build/app.phar"
+"$PHP_BIN" -d phar.readonly=0 -d phar.require_hash=0 "$SHELL_REPO/build/scripts/build-phar.php" "$OUT" "$DESKTOP/build/app.phar"
 
 {
     date -u +%Y%m%dT%H%M%SZ
