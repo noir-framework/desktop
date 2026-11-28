@@ -1,0 +1,361 @@
+//! The embedded PHP (`src/embed.rs`, `csrc/sapi.c`) against Debian's `libphp` (NTS, so one request thread): what a
+//! request hands PHP, what comes back, uploads, errors, and the shared router (build/templates/router.php) running
+//! inside the shell. PHP starts once per process, so every test shares one [`Php`].
+
+// a test file: a panic in a helper is the failure report (clippy's allow-unwrap-in-tests covers only #[test] fns)
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::thread;
+
+use noirapi_shell_php::{BRIDGE_FILE, DataDir, EmbedOptions, Php, Request, Response, random_hex};
+
+/// `libnoirapi.so` of this build (`cargo build -p noirapi-php`, which build/scripts/gate.sh runs before the tests),
+/// or the one `NOIRAPI_PHP_BRIDGE` names.
+fn bridge() -> PathBuf {
+    if let Some(path) = std::env::var_os("NOIRAPI_PHP_BRIDGE") {
+        return path.into();
+    }
+    // <target>/<profile>/deps/embed-<hash>
+    let exe = std::env::current_exe().unwrap();
+    let path = exe.parent().unwrap().parent().unwrap().join(BRIDGE_FILE);
+    assert!(path.is_file(), "{} is missing: cargo build -p noirapi-php first", path.display());
+    path
+}
+
+struct Fixture {
+    php: Php,
+    root: PathBuf,
+}
+
+/// htdocs/{router.php, router.app.php, index.php, style.css, admin/index.html, probe.php}; the "archive" is the router.
+fn app(root: &Path) -> PathBuf {
+    let htdocs = root.join("htdocs");
+    fs::create_dir_all(htdocs.join("admin")).unwrap();
+    let router = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../build/templates/router.php");
+    fs::copy(router, htdocs.join("router.php")).unwrap();
+    fs::write(htdocs.join("router.app.php"), "<?php return ['spa' => ['/admin/' => 'admin/index.html']];").unwrap();
+    fs::write(htdocs.join("style.css"), "body{}").unwrap();
+    fs::write(htdocs.join("admin/index.html"), "<p>spa</p>").unwrap();
+    fs::write(htdocs.join("index.php"), PROBE).unwrap();
+
+    htdocs.join("router.php")
+}
+
+/// The app behind the router: `/probe/<what>` answers one question each.
+const PROBE: &str = r#"<?php
+static $calls = 0;
+$calls++;
+$path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
+switch ($path) {
+    case '/probe/server':
+        header('Content-Type: application/json');
+        echo json_encode([
+            'method' => $_SERVER['REQUEST_METHOD'],
+            'uri' => $_SERVER['REQUEST_URI'],
+            'query' => $_SERVER['QUERY_STRING'],
+            'get' => $_GET,
+            'host' => $_SERVER['SERVER_NAME'],
+            'lang' => $_SERVER['HTTP_ACCEPT_LANGUAGE'] ?? null,
+            'self' => $_SERVER['PHP_SELF'],
+            'config' => getenv('CONFIG'),
+            'secret' => getenv('APP_SECRET'),
+            'root' => getenv('NOIRAPI_ROOT'),
+            'secret_in_server' => isset($_SERVER['APP_SECRET']),
+            'sapi' => PHP_SAPI,
+            'calls' => $calls,
+            'cookie' => $_COOKIE['s'] ?? null,
+            'cwd' => getcwd(),
+        ]);
+        break;
+    case '/probe/input':
+        echo file_get_contents('php://input');
+        break;
+    case '/probe/post':
+        echo json_encode($_POST);
+        break;
+    case '/probe/upload':
+        $f = $_FILES['pdf'] ?? null;
+        $ok = $f && is_uploaded_file($f['tmp_name']);
+        echo json_encode(['name' => $f['name'] ?? null, 'size' => $f['size'] ?? null, 'error' => $f['error'] ?? null,
+            'uploaded' => $ok, 'tmp_dir' => $ok ? dirname($f['tmp_name']) : null,
+            'same' => $ok && file_get_contents($f['tmp_name']) === "%PDF-1.7\n" . substr(str_repeat(implode('', array_map('chr', range(0, 255))), 7813), 0, 2000000),
+            'month' => $_POST['month'] ?? null]);
+        break;
+    case '/probe/status':
+        http_response_code(404);
+        header('X-Probe: yes');
+        echo 'missing';
+        break;
+    case '/probe/redirect':
+        header('Location: /elsewhere', true, 302);
+        break;
+    case '/probe/cookie':
+        setcookie('s', 'v', ['path' => '/', 'httponly' => true, 'samesite' => 'Lax']);
+        echo 'set';
+        break;
+    case '/probe/fatal':
+        undefined_function();
+        break;
+    case '/probe/exit':
+        echo 'before';
+        exit;
+    case '/probe/big':
+        echo str_repeat('x', 5 * 1024 * 1024);
+        break;
+    case '/probe/file':
+        header('Content-Type: application/pdf');
+        header('Content-Disposition: inline; filename="statement.pdf"');
+        header('Content-Length: 12345');
+        header('X-Noirapi-File: ' . $_GET['path']);
+        break;
+    case '/probe/log':
+        error_log('probe says hello');
+        echo 'logged';
+        break;
+    default:
+        echo 'app:', $path;
+}
+"#;
+
+fn fixture() -> &'static Fixture {
+    static FIXTURE: OnceLock<Fixture> = OnceLock::new();
+    FIXTURE.get_or_init(|| {
+        let root = std::env::temp_dir().join(format!("noirapi-shell-embed-{}", random_hex(4).unwrap()));
+        let script = app(&root);
+        let data = DataDir::new(&root.join("data"));
+        data.prepare("test", &["storage"]).unwrap();
+        fs::write(data.data().join("storage/statement.pdf"), statement()).unwrap();
+        let mut options = EmbedOptions::bundled(&root, data, "app.desktop");
+        options.php_dir = None;
+        options.bridge = bridge();
+        options.extension_dir = None;
+        options.script = script;
+        options.docroot = root.join("htdocs");
+        // Linux: PHP's timeout is a process-wide signal; the test process has many threads
+        options.settings.push("max_execution_time=0".to_string());
+        options.env.push(("APP_SECRET".to_string(), "s3cret".to_string()));
+
+        Fixture { php: Php::start(&options).expect("PHP starts"), root }
+    })
+}
+
+/// The bytes of the file the shell sends in the hand-over tests.
+fn statement() -> Vec<u8> {
+    (0..1000u32).map(|i| u8::try_from(i % 256).unwrap()).collect()
+}
+
+fn call(request: Request) -> Response {
+    fixture().php.call(request)
+}
+
+fn text(response: &Response) -> String {
+    String::from_utf8_lossy(&response.body).into_owned()
+}
+
+fn json(response: &Response) -> serde_json::Value {
+    serde_json::from_slice(&response.body).unwrap_or_else(|e| panic!("{e}: {}", text(response)))
+}
+
+#[test]
+fn php_sees_the_request_and_the_shells_environment() {
+    let response = call(Request {
+        headers: vec![("Accept-Language".into(), "bg".into()), ("Cookie".into(), "s=1".into())],
+        ..Request::get("/probe/server?x=1&y=two")
+    });
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("Content-Type"), Some("application/json"));
+    let body = json(&response);
+    assert_eq!(body["method"], "GET");
+    assert_eq!(body["query"], "x=1&y=two");
+    assert_eq!(body["get"]["y"], "two");
+    assert_eq!(body["host"], "app.localhost");
+    assert_eq!(body["lang"], "bg");
+    assert_eq!(body["self"], "/index.php", "the router sets it for noirapi's Kernel");
+    assert_eq!(body["config"], "app.desktop");
+    assert_eq!(body["secret"], "s3cret");
+    assert_eq!(body["root"], "");
+    assert_eq!(body["secret_in_server"], false, "Tracy prints $_SERVER");
+    assert_eq!(body["sapi"], "noirapi-shell");
+    assert_eq!(body["cookie"], "1");
+    let data = fixture().root.join("data").canonicalize().unwrap();
+    assert_eq!(
+        Path::new(body["cwd"].as_str().unwrap()).canonicalize().unwrap(),
+        data,
+        "the writable root, as for php -S"
+    );
+}
+
+#[test]
+fn every_request_starts_clean() {
+    let first = json(&call(Request::get("/probe/server")));
+    let second = json(&call(Request::get("/probe/server")));
+    assert_eq!(first["calls"], 1);
+    assert_eq!(second["calls"], 1, "statics do not survive a request");
+}
+
+#[test]
+fn bodies_reach_php_input_and_post() {
+    let body: Vec<u8> = (0..3_000_000u32).map(|i| u8::try_from(i % 251).unwrap()).collect();
+    let response = call(Request {
+        method: "POST".into(),
+        headers: vec![("Content-Type".into(), "application/octet-stream".into())],
+        body: body.clone(),
+        ..Request::get("/probe/input")
+    });
+    assert_eq!(response.body.len(), body.len());
+    assert!(response.body.iter().eq(body.iter()), "php://input is the body, byte for byte");
+
+    let response = call(Request {
+        method: "POST".into(),
+        headers: vec![("Content-Type".into(), "application/x-www-form-urlencoded".into())],
+        body: b"a=1&b=two+words".to_vec(),
+        ..Request::get("/probe/post")
+    });
+    assert_eq!(json(&response)["b"], "two words");
+}
+
+#[test]
+fn a_multipart_upload_becomes_an_uploaded_file_in_temp() {
+    // the same bytes the probe rebuilds to compare
+    let pdf: Vec<u8> =
+        b"%PDF-1.7\n".iter().copied().chain((0..2_000_000u32).map(|i| u8::try_from(i % 256).unwrap())).collect();
+    let boundary = "----noirapi-test-boundary";
+    let mut body = Vec::new();
+    body.extend_from_slice(
+        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"month\"\r\n\r\n2026-07\r\n").as_bytes(),
+    );
+    body.extend_from_slice(
+        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"pdf\"; filename=\"JUL_2026.pdf\"\r\nContent-Type: application/pdf\r\n\r\n")
+            .as_bytes(),
+    );
+    body.extend_from_slice(&pdf);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+    let response = call(Request {
+        method: "POST".into(),
+        headers: vec![("Content-Type".into(), format!("multipart/form-data; boundary={boundary}"))],
+        body,
+        ..Request::get("/probe/upload")
+    });
+    let body = json(&response);
+    assert_eq!(body["name"], "JUL_2026.pdf");
+    assert_eq!(body["size"], pdf.len());
+    assert_eq!(body["error"], 0);
+    assert_eq!(body["uploaded"], true);
+    assert_eq!(body["month"], "2026-07");
+    assert_eq!(body["same"], true, "the uploaded file holds the bytes sent");
+    let temp = fixture().root.join("data/temp");
+    assert_eq!(Path::new(body["tmp_dir"].as_str().unwrap()), temp, "upload_tmp_dir is the writable root's temp");
+}
+
+#[test]
+fn status_headers_redirects_and_cookies_come_back() {
+    let response = call(Request::get("/probe/status"));
+    assert_eq!(response.status, 404);
+    assert_eq!(response.header("X-Probe"), Some("yes"));
+    assert_eq!(text(&response), "missing");
+
+    let response = call(Request::get("/probe/redirect"));
+    assert_eq!(response.status, 302);
+    assert_eq!(response.header("Location"), Some("/elsewhere"));
+
+    let response = call(Request::get("/probe/cookie"));
+    let cookie = response.header("Set-Cookie").unwrap();
+    assert!(cookie.starts_with("s=v; path=/; HttpOnly; SameSite=Lax"), "{cookie}");
+}
+
+#[test]
+fn errors_and_exit_end_only_the_request() {
+    let response = call(Request::get("/probe/fatal"));
+    assert_eq!(response.status, 500, "a fatal error before any output is a 500");
+    assert!(!text(&response).contains("undefined_function"), "display_errors=0: {}", text(&response));
+
+    let response = call(Request::get("/probe/exit"));
+    assert_eq!(response.status, 200);
+    assert_eq!(text(&response), "before");
+
+    // and PHP still answers
+    assert_eq!(text(&call(Request::get("/after"))), "app:/after");
+
+    let _ = call(Request::get("/probe/log"));
+    let log = fs::read_to_string(fixture().root.join("data/logs/php.log")).unwrap();
+    assert!(log.contains("probe says hello"), "{log}");
+    assert!(log.contains("Call to undefined function undefined_function()"), "{log}");
+    assert!(log.contains("200 GET /probe/log"), "one line per request: {log}");
+}
+
+#[test]
+fn big_answers_and_concurrent_callers_are_fine() {
+    let response = call(Request::get("/probe/big"));
+    assert_eq!(response.body.len(), 5 * 1024 * 1024);
+    assert!(response.peak_memory > 0);
+
+    let handles: Vec<_> =
+        (0..8).map(|i| thread::spawn(move || text(&call(Request::get(&format!("/n/{i}")))))).collect();
+    for (i, handle) in handles.into_iter().enumerate() {
+        assert_eq!(handle.join().unwrap(), format!("app:/n/{i}"));
+    }
+}
+
+#[test]
+fn the_shared_router_serves_static_files_and_the_spa_inside_the_shell() {
+    let response = call(Request::get("/style.css?v=3"));
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("Content-Type"), Some("text/css; charset=UTF-8"));
+    assert_eq!(response.header("Cache-Control"), Some("public, max-age=31536000, immutable"));
+    assert_eq!(text(&response), "body{}");
+
+    let response = call(Request::get("/admin/statements/42"));
+    assert_eq!(text(&response), "<p>spa</p>");
+
+    assert_eq!(call(Request::get("/../etc/passwd")).status, 200, "never a file outside htdocs: the app answers");
+}
+
+#[test]
+fn the_shell_sends_the_files_php_hands_over() {
+    let root = &fixture().root;
+    let inside = root.join("data/data/storage/statement.pdf");
+    let ask = |path: &Path, headers: Vec<(String, String)>| {
+        call(Request { headers, ..Request::get(&format!("/probe/file?path={}", path.display())) })
+    };
+
+    let response = ask(&inside, vec![]);
+    assert_eq!(response.status, 200);
+    assert_eq!(response.body, statement());
+    assert_eq!(response.header("Content-Length"), Some("1000"), "the file's, not PHP's");
+    assert_eq!(response.header("Content-Type"), Some("application/pdf"));
+    assert_eq!(response.header("Content-Disposition"), Some("inline; filename=\"statement.pdf\""));
+    assert_eq!(response.header("X-Noirapi-File"), None, "the path never reaches the window");
+    let etag = response.header("ETag").unwrap().to_string();
+
+    let response = ask(&inside, vec![("Range".into(), "bytes=10-19".into())]);
+    assert_eq!(response.status, 206);
+    assert_eq!(response.body, statement()[10..20]);
+    assert_eq!(response.header("Content-Range"), Some("bytes 10-19/1000"));
+
+    let response = ask(&inside, vec![("Range".into(), "bytes=5000-".into())]);
+    assert_eq!(response.status, 416);
+
+    let response = ask(&inside, vec![("If-None-Match".into(), etag)]);
+    assert_eq!(response.status, 304);
+    assert_eq!(response.body.len(), 0);
+
+    assert_eq!(ask(&root.join("htdocs/style.css"), vec![]).status, 404, "outside data and temp");
+    assert_eq!(ask(&root.join("data/data/storage/../../../htdocs/style.css"), vec![]).status, 404);
+    assert_eq!(ask(&root.join("data/data/storage/missing.pdf"), vec![]).status, 404);
+}
+
+#[test]
+fn php_runs_once_per_process() {
+    let _ = fixture();
+    let data = DataDir::new(&std::env::temp_dir().join("noirapi-shell-embed-second"));
+    let mut options = EmbedOptions::bundled(&fixture().root, data, "app.desktop");
+    options.php_dir = None;
+    options.bridge = bridge();
+    options.script = fixture().root.join("htdocs/router.php");
+    let error = Php::start(&options).unwrap_err();
+    assert!(error.message.contains("already started"), "{error}");
+}

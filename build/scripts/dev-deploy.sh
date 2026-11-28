@@ -5,10 +5,13 @@
 #
 #   build/scripts/dev-deploy.sh <app desktop dir>             PHP, templates, CSS, JS: only app.phar
 #   build/scripts/dev-deploy.sh <app desktop dir> --shell     the shell changed too: build.sh, then the exe and php\
+#                                                             (UNSEALED: that exe does not check its files, so the
+#                                                             plain mode can swap app.phar under it)
 #   build/scripts/dev-deploy.sh <app desktop dir> --no-build  deploy what <dir>/build and <dir>/dist hold
 #
 # The app must have been installed once with its installer (that makes the folder, the shortcuts and the
-# uninstaller). DEV_INSTALL_DIR overrides the install folder.
+# uninstaller). DEV_INSTALL_DIR overrides the install folder. An installer's exe checks its files (build.sh,
+# integrity): after the plain mode it refuses the new app.phar, so run --shell once first.
 #
 # From an earlier app's desktop/dev-deploy.sh (2026-11-27): the exe and product names come from the app's desktop.conf
 # (BIN_NAME) and tauri.conf.json (productName).
@@ -29,7 +32,7 @@ INSTALL=${DEV_INSTALL_DIR:-"$(wslpath "$LOCALAPPDATA_WIN")/$PRODUCT"}
 [ -f "$INSTALL/$EXE" ] || { echo "no installed app in $INSTALL: run its installer once" >&2; exit 1; }
 
 case "$MODE" in
-    --shell) "$SHELL_REPO/build/scripts/build.sh" "$DESKTOP" ;;
+    --shell) UNSEALED=1 "$SHELL_REPO/build/scripts/build.sh" "$DESKTOP" ;;
     --no-build) ;;
     "") STAGE_ONLY=1 "$SHELL_REPO/build/scripts/build.sh" "$DESKTOP" ;;
     *) echo "unknown option $MODE" >&2; exit 2 ;;
@@ -57,6 +60,8 @@ echo "== replacing files in $INSTALL"
 cp "$DESKTOP/build/app.phar" "$INSTALL/app.phar"
 if [ "$MODE" = "--shell" ]; then
     cp "$DESKTOP/dist/unpacked/$EXE" "$INSTALL/$EXE"
+    rm -f "$INSTALL/php8ts.dll" # a layout of 2026-11-28 morning
+    cp "$DESKTOP/build/noirapi.dll" "$INSTALL/noirapi.dll"
     rm -rf "$INSTALL/php" && cp -r "$DESKTOP/build/php-win" "$INSTALL/php"
 fi
 

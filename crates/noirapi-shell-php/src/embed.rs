@@ -1,0 +1,931 @@
+//! PHP inside the shell's own process (`the plan` E1): no `php -S`, no port, no child process.
+//!
+//! [`Php::start`] loads `noirapi.dll` (the shell's native library, `crates/noirapi-php`: for now the SAPI, linked to
+//! PHP), starts PHP once on its first request thread, which then starts the others; [`Php::submit`] hands a
+//! [`Request`] to whichever thread is free and calls back with its [`Response`].
+//!
+//! - **Threads**: `threads` on a thread-safe build (Windows' `php8ts.dll`), each with its own PHP globals and all of
+//!   them sharing one OPcache; one on an NTS build (Debian's `libphp`, the Linux tests).
+//! - **Settings**: `-d` strings ([`default_settings`], then the extensions, then the app's), parsed by PHP's own `-d`
+//!   parser, as `php -S` got them before. No php.ini.
+//! - **Environment**: `getenv()` answers `CONFIG`, `NOIRAPI_DATA` and the app's env (its secret) from the shell, before
+//!   the process environment; none of it is put in the process environment or in `$_SERVER` (Tracy's error pages
+//!   print `$_SERVER`).
+//! - **Logs**: PHP's errors and one line per request (status, method, URI, time, peak memory) go to `logs\php.log`.
+//! - **Once per process**: PHP cannot be started a second time in the same process.
+//!
+//! The exe imports nothing of PHP. [`Php::start`] makes `php\` the DLL search folder (the extensions' DLLs are there),
+//! loads `php\php8ts.dll` by its full path ([`EmbedOptions::preload`]), then `noirapi.dll` next to the exe, also by its
+//! full path: its import `php8ts.dll` is then the one already loaded, never a DLL of that name found elsewhere (Windows
+//! looks in the DLL's own folder, the install dir, first). The shell checks the installed files ([`crate::integrity`])
+//! before any of that, so no code of a changed file runs.
+//!
+//! History:
+//! - CREATED 2026-11-28 for `the plan` E1, from the user's request "embed the php into the rust shell, and we dont need
+//!   to have external php -S process"; replaces the `ProcessPool` of `php -S` workers that S1 planned.
+//! - CHANGES 2026-11-28: PHP is reached through `noirapi.dll`'s table (`ffi::load`) instead of being linked into the
+//!   exe, so it is loaded only after the integrity check (`the plan` E9). `noirapi.dll` next to the exe (it will carry
+//!   more of the shell than PHP), `php8ts.dll` preloaded from `php\`.
+
+use std::ffi::CString;
+use std::fs::{self, File, OpenOptions};
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant, SystemTime};
+
+use crate::data::{DataDir, plain};
+use crate::files;
+use crate::settings::{StartError, bundled_extensions, default_settings};
+
+/// Whether PHP was started in this process (it can be only once).
+static STARTED: AtomicBool = AtomicBool::new(false);
+/// `logs\php.log`, shared by every request thread and PHP's own log messages.
+static LOG: OnceLock<Mutex<File>> = OnceLock::new();
+
+/// The file of the SAPI and PHP's import in `php\` ([`EmbedOptions::bridge`]).
+pub const BRIDGE_FILE: &str = if cfg!(windows) { "noirapi.dll" } else { "libnoirapi.so" };
+
+/// The stack of a request thread: PHP checks the real stack size, and Rust's 2 MB default is small for a framework.
+const THREAD_STACK: usize = 16 * 1024 * 1024;
+
+/// How the shell runs the app's PHP.
+#[derive(Debug, Clone)]
+pub struct EmbedOptions {
+    /// the folder of the extensions' DLLs (`libsqlite3.dll`, `libssl-3-x64.dll`, …), made the DLL search folder
+    /// (Windows); `None` on Linux
+    pub php_dir: Option<PathBuf>,
+    /// `noirapi.dll` ([`BRIDGE_FILE`], next to the exe), loaded by this full path after [`EmbedOptions::preload`]
+    pub bridge: PathBuf,
+    /// libraries loaded by their full paths before the bridge, so its imports are these (`php\php8ts.dll` on Windows)
+    pub preload: Vec<PathBuf>,
+    /// `extension_dir`; each `php_<name>.dll` in it is loaded
+    pub extension_dir: Option<PathBuf>,
+    /// the script every request runs: the app's `app.phar` (its stub requires `htdocs/router.php`)
+    pub script: PathBuf,
+    /// `$_SERVER['DOCUMENT_ROOT']`
+    pub docroot: PathBuf,
+    /// the writable root (`NOIRAPI_DATA`)
+    pub data: DataDir,
+    /// the app's config name (`CONFIG`)
+    pub config_name: String,
+    /// settings after [`default_settings`] and the shell's own (later ones win), e.g. `upload_max_filesize=45M`
+    pub settings: Vec<String>,
+    /// what `getenv()` answers besides `CONFIG` and `NOIRAPI_DATA`, e.g. the app's secret
+    pub env: Vec<(String, String)>,
+    /// request threads on a thread-safe build
+    pub threads: usize,
+    /// `$_SERVER['SERVER_NAME']` (the window's host: `app.localhost`)
+    pub host: String,
+    /// how long starting PHP may take
+    pub start_timeout: Duration,
+    /// where the files PHP hands over (`X-Noirapi-File`, [`crate::files`]) may be: the writable root's `data\` and
+    /// `temp\`
+    pub file_roots: Vec<PathBuf>,
+    /// the process's working directory while PHP runs (PHP's `getcwd()`, relative paths): the writable root, as it was
+    /// for `php -S`; `None` leaves it
+    pub cwd: Option<PathBuf>,
+}
+
+impl EmbedOptions {
+    /// The layout of an installed app: `<install>\noirapi.dll` (next to the exe), `<install>\php\` (`php8ts.dll`, the
+    /// extensions' DLLs), `<install>\php\ext\`, `<install>\app.phar`.
+    #[must_use]
+    pub fn bundled(install_dir: &Path, data: DataDir, config_name: &str) -> Self {
+        let install_dir = plain(install_dir);
+        let php_dir = install_dir.join("php");
+
+        let file_roots = vec![data.data(), data.temp()];
+        let cwd = Some(data.base().to_path_buf());
+
+        Self {
+            bridge: install_dir.join(BRIDGE_FILE),
+            preload: if cfg!(windows) { vec![php_dir.join("php8ts.dll")] } else { Vec::new() },
+            php_dir: Some(php_dir.clone()),
+            extension_dir: Some(php_dir.join("ext")),
+            script: install_dir.join("app.phar"),
+            docroot: install_dir,
+            data,
+            config_name: config_name.to_string(),
+            settings: Vec::new(),
+            env: Vec::new(),
+            threads: 4,
+            host: "app.localhost".to_string(),
+            start_timeout: Duration::from_secs(20),
+            file_roots,
+            cwd,
+        }
+    }
+
+    /// `php.log` in the writable root's `logs\`.
+    #[must_use]
+    pub fn log_file(&self) -> PathBuf {
+        self.data.logs().join("php.log")
+    }
+
+    /// Every setting PHP starts with, in order (PHP keeps the last of a name): the shell's defaults, the extensions,
+    /// the writable folders, the app's.
+    #[must_use]
+    pub fn all_settings(&self) -> Vec<String> {
+        let mut settings = default_settings();
+        if let Some(dir) = &self.extension_dir {
+            settings.push(format!("extension_dir={}", dir.display()));
+            settings.extend(bundled_extensions(dir).into_iter().map(|name| format!("extension={name}")));
+        }
+        let temp = self.data.temp();
+        settings.push(format!("upload_tmp_dir={}", temp.display()));
+        settings.push(format!("sys_temp_dir={}", temp.display()));
+        settings.extend(self.settings.iter().cloned());
+
+        settings
+    }
+
+    /// What `getenv()` answers: `CONFIG`, `NOIRAPI_DATA`, an empty `NOIRAPI_ROOT` (the code root is the archive, never
+    /// a stray variable of the PC), then the app's.
+    #[must_use]
+    pub fn environment(&self) -> Vec<(String, String)> {
+        let mut env = vec![
+            ("CONFIG".to_string(), self.config_name.clone()),
+            ("NOIRAPI_DATA".to_string(), self.data.base().display().to_string()),
+            ("NOIRAPI_ROOT".to_string(), String::new()),
+        ];
+        env.extend(self.env.iter().cloned());
+
+        env
+    }
+}
+
+/// A request for the app, as the window sent it.
+#[derive(Debug, Clone, Default)]
+pub struct Request {
+    pub method: String,
+    /// path and query, e.g. `/admin/?x=1`
+    pub uri: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl Request {
+    /// A `GET` with no headers.
+    #[must_use]
+    pub fn get(uri: &str) -> Self {
+        Self { method: "GET".to_string(), uri: uri.to_string(), ..Self::default() }
+    }
+
+    /// The first header of that name (case-insensitive).
+    #[must_use]
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.as_str())
+    }
+}
+
+/// What PHP answered.
+#[derive(Debug, Clone, Default)]
+pub struct Response {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+    /// `memory_get_peak_usage()` of the request
+    pub peak_memory: usize,
+}
+
+impl Response {
+    /// The first header of that name (case-insensitive).
+    #[must_use]
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.as_str())
+    }
+
+    /// A plain-text answer from the shell itself (PHP could not run the request).
+    #[must_use]
+    pub fn text(status: u16, text: &str) -> Self {
+        Self {
+            status,
+            headers: vec![("Content-Type".to_string(), "text/plain; charset=utf-8".to_string())],
+            body: text.as_bytes().to_vec(),
+            peak_memory: 0,
+        }
+    }
+}
+
+type Reply = Box<dyn FnOnce(Response) + Send>;
+
+struct Job {
+    request: Request,
+    reply: Reply,
+}
+
+/// What every request needs from the options, shared by the threads.
+#[derive(Debug)]
+struct Site {
+    script: CString,
+    docroot: String,
+    host: String,
+    file_roots: Vec<PathBuf>,
+}
+
+/// The running PHP. Dropping it stops PHP (after the requests in flight).
+pub struct Php {
+    jobs: Option<mpsc::Sender<Job>>,
+    main: Option<JoinHandle<()>>,
+    threads: usize,
+}
+
+impl std::fmt::Debug for Php {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Php").field("threads", &self.threads).finish_non_exhaustive()
+    }
+}
+
+impl Php {
+    /// Loads `noirapi.dll`, starts PHP and its request threads. Fails when the archive or PHP is missing, PHP does not
+    /// start, or PHP was already started in this process. Check the installed files first ([`crate::integrity`]).
+    pub fn start(options: &EmbedOptions) -> Result<Self, StartError> {
+        let log_file = options.log_file();
+        let fail = |message: String| StartError { message, log: log_file.clone() };
+
+        if !options.script.is_file() {
+            return Err(fail(format!("{} is missing: reinstall the app.", options.script.display())));
+        }
+        if STARTED.swap(true, Ordering::SeqCst) {
+            return Err(fail("PHP was already started in this process.".to_string()));
+        }
+        open_log(&options.data, &log_file).map_err(|e| fail(format!("creating the log: {e}")))?;
+        if let Some(dir) = &options.php_dir {
+            ffi::use_dll_dir(dir).map_err(fail)?;
+        }
+        for library in &options.preload {
+            ffi::preload(library).map_err(fail)?;
+        }
+        let api = ffi::load(&options.bridge).map_err(fail)?;
+        // before PHP starts: a thread-safe PHP takes each thread's working directory from the process's
+        if let Some(dir) = &options.cwd {
+            std::env::set_current_dir(dir).map_err(|e| fail(format!("working directory {}: {e}", dir.display())))?;
+        }
+
+        let settings = cstrings(&options.all_settings()).map_err(fail)?;
+        let env: Vec<(CString, Vec<u8>)> = options
+            .environment()
+            .into_iter()
+            .map(|(name, value)| Ok((cstring(&name)?, value.into_bytes())))
+            .collect::<Result<_, String>>()
+            .map_err(fail)?;
+        let site = Arc::new(Site {
+            script: cstring(&options.script.display().to_string()).map_err(fail)?,
+            docroot: options.docroot.display().to_string(),
+            host: options.host.clone(),
+            file_roots: options.file_roots.clone(),
+        });
+        let threads = if ffi::is_zts(api) { options.threads.max(1) } else { 1 };
+
+        let (jobs, queue) = mpsc::channel::<Job>();
+        let queue = Arc::new(Mutex::new(queue));
+        let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
+        let main = thread::Builder::new()
+            .name("php-0".to_string())
+            .stack_size(THREAD_STACK)
+            .spawn(move || {
+                if let Err(e) = ffi::startup(api, &settings, &env, threads) {
+                    let _ = ready_tx.send(Err(e));
+                    return;
+                }
+                let workers: Vec<JoinHandle<()>> = (1..threads)
+                    .filter_map(|n| {
+                        let queue = Arc::clone(&queue);
+                        let site = Arc::clone(&site);
+                        thread::Builder::new()
+                            .name(format!("php-{n}"))
+                            .stack_size(THREAD_STACK)
+                            .spawn(move || {
+                                ffi::thread_start(api);
+                                serve(api, &queue, &site);
+                                ffi::thread_end(api);
+                            })
+                            .ok()
+                    })
+                    .collect();
+                let _ = ready_tx.send(Ok(()));
+                serve(api, &queue, &site);
+                for worker in workers {
+                    let _ = worker.join();
+                }
+                log("PHP request threads ended");
+                ffi::shutdown(api);
+            })
+            .map_err(|e| fail(format!("starting PHP's thread: {e}")))?;
+
+        match ready_rx.recv_timeout(options.start_timeout) {
+            Ok(Ok(())) => {
+                log(&format!("PHP started: {threads} request thread(s)"));
+                Ok(Self { jobs: Some(jobs), main: Some(main), threads })
+            }
+            Ok(Err(e)) => Err(fail(e)),
+            Err(_) => Err(fail(format!("PHP did not start within {} s.", options.start_timeout.as_secs()))),
+        }
+    }
+
+    /// How many requests run at once.
+    #[must_use]
+    pub fn threads(&self) -> usize {
+        self.threads
+    }
+
+    /// Queues a request; `reply` is called on a PHP thread with the answer (a 503 if PHP has stopped).
+    pub fn submit(&self, request: Request, reply: impl FnOnce(Response) + Send + 'static) {
+        let job = Job { request, reply: Box::new(reply) };
+        let Some(jobs) = &self.jobs else {
+            (job.reply)(Response::text(503, "The app is stopping."));
+            return;
+        };
+        if let Err(mpsc::SendError(job)) = jobs.send(job) {
+            (job.reply)(Response::text(503, "The app is stopping."));
+        }
+    }
+
+    /// Runs a request and waits for the answer.
+    #[must_use]
+    pub fn call(&self, request: Request) -> Response {
+        let (tx, rx) = mpsc::channel();
+        self.submit(request, move |response| {
+            let _ = tx.send(response);
+        });
+        rx.recv().unwrap_or_else(|_| Response::text(500, "PHP did not answer."))
+    }
+
+    /// Requests `paths` once, so OPcache compiles the code while the window is still starting. Best effort.
+    pub fn warm_up(&self, paths: &[&str]) {
+        for path in paths {
+            let _ = self.call(Request::get(path));
+        }
+    }
+}
+
+impl Drop for Php {
+    fn drop(&mut self) {
+        // the threads end when the queue closes; PHP shuts down on the first one
+        log("PHP stopping");
+        drop(self.jobs.take());
+        if let Some(main) = self.main.take() {
+            let _ = main.join();
+        }
+        log("PHP stopped");
+    }
+}
+
+/// A line in `logs\php.log` from the shell itself (e.g. its exit).
+pub fn note(message: &str) {
+    log(message);
+}
+
+/// A request thread: takes the next job until the queue closes.
+fn serve(api: &ffi::Api, queue: &Mutex<mpsc::Receiver<Job>>, site: &Site) {
+    loop {
+        let job = queue.lock().unwrap_or_else(PoisonError::into_inner).recv();
+        let Ok(job) = job else { return };
+        let started = Instant::now();
+        let response = hand_over(run(api, site, &job.request), &job.request, site);
+        log(&format!(
+            "{} {} {} {:.1} ms, peak {:.1} MB",
+            response.status,
+            job.request.method,
+            job.request.uri,
+            started.elapsed().as_secs_f64() * 1000.0,
+            mb(response.peak_memory),
+        ));
+        (job.reply)(response);
+    }
+}
+
+#[allow(clippy::cast_precision_loss)] // megabytes for a log line
+fn mb(bytes: usize) -> f64 {
+    bytes as f64 / 1_048_576.0
+}
+
+/// The file PHP named in `X-Noirapi-File`, if it named one ([`files::resolve`]); a refusal is logged.
+fn hand_over(response: Response, request: &Request, site: &Site) -> Response {
+    let named = response.header(files::HEADER).map(String::from);
+    files::resolve(response, request, &site.file_roots).unwrap_or_else(|(refused, why)| {
+        log(&format!("{} refused ({why:?}): {}", files::HEADER, named.unwrap_or_default()));
+        refused
+    })
+}
+
+/// One request on this thread.
+fn run(api: &ffi::Api, site: &Site, request: &Request) -> Response {
+    let Some(prepared) = Prepared::new(site, request) else {
+        return Response::text(400, "Bad request");
+    };
+
+    ffi::handle(api, &prepared, &request.body)
+}
+
+/// A request as C strings, alive while PHP runs it.
+struct Prepared {
+    method: CString,
+    uri: CString,
+    query: CString,
+    content_type: Option<CString>,
+    cookie: Option<CString>,
+    script: CString,
+    server: Vec<(CString, Vec<u8>)>,
+}
+
+impl Prepared {
+    fn new(site: &Site, request: &Request) -> Option<Self> {
+        let method = request.method.to_ascii_uppercase();
+        let (path, query) = request.uri.split_once('?').unwrap_or((request.uri.as_str(), ""));
+        let content_type = request.header("Content-Type").map(String::from);
+        let cookie = request.header("Cookie").map(String::from);
+
+        let mut server: Vec<(String, String)> = vec![
+            ("REQUEST_METHOD".into(), method.clone()),
+            ("REQUEST_URI".into(), request.uri.clone()),
+            ("QUERY_STRING".into(), query.to_string()),
+            ("SCRIPT_FILENAME".into(), site.script.to_string_lossy().into_owned()),
+            ("SCRIPT_NAME".into(), path.to_string()),
+            ("PHP_SELF".into(), path.to_string()),
+            ("DOCUMENT_ROOT".into(), site.docroot.clone()),
+            ("SERVER_SOFTWARE".into(), "noirapi-shell".into()),
+            ("SERVER_PROTOCOL".into(), "HTTP/1.1".into()),
+            ("SERVER_NAME".into(), site.host.clone()),
+            ("SERVER_ADDR".into(), "127.0.0.1".into()),
+            ("SERVER_PORT".into(), "80".into()),
+            ("REMOTE_ADDR".into(), "127.0.0.1".into()),
+            ("REMOTE_PORT".into(), "0".into()),
+        ];
+        if let Some(content_type) = &content_type {
+            server.push(("CONTENT_TYPE".into(), content_type.clone()));
+        }
+        if !request.body.is_empty() || request.header("Content-Length").is_some() {
+            server.push(("CONTENT_LENGTH".into(), request.body.len().to_string()));
+        }
+        for (name, value) in &request.headers {
+            if let Some(key) = server_key(name) {
+                server.push((key, value.clone()));
+            }
+        }
+
+        Some(Self {
+            method: CString::new(method).ok()?,
+            uri: CString::new(request.uri.as_str()).ok()?,
+            query: CString::new(query).ok()?,
+            content_type: content_type.map(CString::new).transpose().ok()?,
+            cookie: cookie.map(CString::new).transpose().ok()?,
+            script: site.script.clone(),
+            server: server
+                .into_iter()
+                .map(|(name, value)| Some((CString::new(name).ok()?, value.into_bytes())))
+                .collect::<Option<_>>()?,
+        })
+    }
+}
+
+/// `HTTP_<NAME>` for a request header, as a web server sets it; `None` for the ones PHP gets otherwise
+/// (`Content-Type`, `Content-Length`), `Proxy` (httpoxy) and names that are not plain tokens.
+fn server_key(name: &str) -> Option<String> {
+    if name.eq_ignore_ascii_case("Content-Type")
+        || name.eq_ignore_ascii_case("Content-Length")
+        || name.eq_ignore_ascii_case("Proxy")
+        || name.is_empty()
+        || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return None;
+    }
+
+    Some(format!("HTTP_{}", name.to_ascii_uppercase().replace('-', "_")))
+}
+
+/// `Name: value` lines into pairs (lines without a colon are dropped).
+fn parse_headers(raw: &[u8]) -> Vec<(String, String)> {
+    String::from_utf8_lossy(raw)
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .map(|(name, value)| (name.trim().to_string(), value.trim().to_string()))
+        .collect()
+}
+
+fn cstring(text: &str) -> Result<CString, String> {
+    CString::new(text).map_err(|_| format!("a NUL byte in {text:?}"))
+}
+
+fn cstrings(texts: &[String]) -> Result<Vec<CString>, String> {
+    texts.iter().map(|text| cstring(text)).collect()
+}
+
+/// Opens `logs\php.log` for this run, keeping the previous run's next to it.
+fn open_log(data: &DataDir, file: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(data.logs())?;
+    if file.exists() {
+        let _ = fs::rename(file, data.logs().join("php.previous.log"));
+    }
+    let handle = OpenOptions::new().create(true).append(true).open(file)?;
+    let _ = LOG.set(Mutex::new(handle));
+
+    Ok(())
+}
+
+/// One line in `php.log`, with the time of day (UTC).
+fn log(message: &str) {
+    let Some(file) = LOG.get() else { return };
+    let seconds = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs()) % 86_400;
+    let mut file = file.lock().unwrap_or_else(PoisonError::into_inner);
+    let _ =
+        writeln!(file, "[{:02}:{:02}:{:02}] {}", seconds / 3600, seconds / 60 % 60, seconds % 60, message.trim_end());
+}
+
+/// The calls into `noirapi.dll` (`crates/noirapi-php`: `csrc/sapi.c` and PHP): the only unsafe code of the crate,
+/// each call with why it is sound.
+#[allow(unsafe_code)]
+mod ffi {
+    use std::ffi::{CString, c_char, c_int, c_void};
+    use std::path::Path;
+    use std::ptr;
+
+    use super::{Prepared, Response, log, parse_headers};
+
+    #[repr(C)]
+    struct Pair {
+        name: *const c_char,
+        value: *const c_char,
+        value_len: usize,
+    }
+
+    #[repr(C)]
+    struct RawRequest {
+        method: *const c_char,
+        uri: *const c_char,
+        query: *const c_char,
+        content_type: *const c_char,
+        cookie: *const c_char,
+        script: *const c_char,
+        body: *const u8,
+        body_len: usize,
+        server: *const Pair,
+        server_len: usize,
+    }
+
+    #[repr(C)]
+    struct RawResponse {
+        status: c_int,
+        headers: *mut c_char,
+        headers_len: usize,
+        body: *mut c_char,
+        body_len: usize,
+        peak_memory: usize,
+        out_of_memory: c_int,
+    }
+
+    type LogFn = extern "C" fn(*const c_char, usize);
+
+    /// The version of [`Api`] this shell speaks: `crates/noirapi-php`'s `ABI`.
+    const ABI: u32 = 1;
+
+    /// The table `noirapi_php_open()` returns: `crates/noirapi-php`'s `Api`, field for field (the structs as `sapi.c`
+    /// declares them).
+    #[repr(C)]
+    pub struct Api {
+        abi: u32,
+        is_zts: unsafe extern "C" fn() -> c_int,
+        startup: unsafe extern "C" fn(*const *const c_char, usize, *const Pair, usize, c_int, LogFn) -> c_int,
+        thread_start: unsafe extern "C" fn(),
+        thread_end: unsafe extern "C" fn(),
+        handle: unsafe extern "C" fn(*const RawRequest, *mut RawResponse) -> c_int,
+        response_free: unsafe extern "C" fn(*mut RawResponse),
+        shutdown: unsafe extern "C" fn(),
+    }
+
+    type Open = unsafe extern "C" fn() -> *const Api;
+
+    /// Loads a library by its full path and keeps it loaded (`php8ts.dll`, before the bridge imports it by name).
+    pub fn preload(path: &Path) -> Result<(), String> {
+        if !path.is_file() {
+            return Err(format!("{} is missing: reinstall the app.", path.display()));
+        }
+        os::open(path).map(|_| ())
+    }
+
+    /// Loads `noirapi.dll` by its full path (it stays loaded: PHP runs once per process) and takes its table.
+    pub fn load(path: &Path) -> Result<&'static Api, String> {
+        if !path.is_file() {
+            return Err(format!("{} is missing: reinstall the app.", path.display()));
+        }
+        let symbol = os::symbol(os::open(path)?, path, c"noirapi_php_open")?;
+        // SAFETY: the symbol is noirapi-php's `noirapi_php_open`, an `extern "C" fn() -> *const Api`
+        let open = unsafe { std::mem::transmute::<*mut c_void, Open>(symbol) };
+        // SAFETY: no arguments; it returns a pointer to a static of the DLL, which is never unloaded
+        let api = unsafe { open().as_ref() }.ok_or_else(|| format!("{}: no table", path.display()))?;
+        if api.abi != ABI {
+            let found = api.abi;
+            return Err(format!("{} is version {found}, the shell needs {ABI}: reinstall the app.", path.display()));
+        }
+
+        Ok(api)
+    }
+
+    /// Windows: `LoadLibraryExW` by full path. An import already loaded under its name (`php8ts.dll`, preloaded) is that
+    /// module; others are looked for in the DLL's folder, then the DLL search folder (`php\`), then Windows'.
+    #[cfg(windows)]
+    mod os {
+        use std::ffi::{CStr, c_char, c_void};
+        use std::os::windows::ffi::OsStrExt as _;
+        use std::path::Path;
+        use std::ptr;
+
+        const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 0x0000_0008;
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn LoadLibraryExW(name: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
+            fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *mut c_void;
+        }
+
+        pub fn open(path: &Path) -> Result<*mut c_void, String> {
+            let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+            // SAFETY: a NUL-terminated full path, alive for the call. The module is never freed.
+            let module = unsafe { LoadLibraryExW(wide.as_ptr(), ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
+            if module.is_null() {
+                return Err(format!("loading {}: {}", path.display(), std::io::Error::last_os_error()));
+            }
+
+            Ok(module)
+        }
+
+        pub fn symbol(module: *mut c_void, path: &Path, name: &CStr) -> Result<*mut c_void, String> {
+            // SAFETY: a loaded module and a NUL-terminated name
+            let symbol = unsafe { GetProcAddress(module, name.as_ptr()) };
+            if symbol.is_null() {
+                return Err(format!("{}: no {}", path.display(), name.to_string_lossy()));
+            }
+
+            Ok(symbol)
+        }
+    }
+
+    /// Linux (the tests): `dlopen`, global, so the extensions PHP loads find libphp's symbols.
+    #[cfg(not(windows))]
+    mod os {
+        use std::ffi::{CStr, CString, c_char, c_int, c_void};
+        use std::os::unix::ffi::OsStrExt as _;
+        use std::path::Path;
+
+        const RTLD_NOW: c_int = 2;
+        const RTLD_GLOBAL: c_int = 0x100;
+
+        unsafe extern "C" {
+            fn dlopen(file: *const c_char, mode: c_int) -> *mut c_void;
+            fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+            fn dlerror() -> *const c_char;
+        }
+
+        pub fn open(path: &Path) -> Result<*mut c_void, String> {
+            let file =
+                CString::new(path.as_os_str().as_bytes()).map_err(|_| format!("{}: a NUL byte", path.display()))?;
+            // SAFETY: a NUL-terminated path, alive for the call. The library is never closed.
+            let handle = unsafe { dlopen(file.as_ptr(), RTLD_NOW | RTLD_GLOBAL) };
+            if handle.is_null() {
+                return Err(format!("loading {}: {}", path.display(), last_error()));
+            }
+
+            Ok(handle)
+        }
+
+        pub fn symbol(handle: *mut c_void, path: &Path, name: &CStr) -> Result<*mut c_void, String> {
+            // SAFETY: an open library and a NUL-terminated name
+            let symbol = unsafe { dlsym(handle, name.as_ptr()) };
+            if symbol.is_null() {
+                return Err(format!("{}: no {}", path.display(), name.to_string_lossy()));
+            }
+
+            Ok(symbol)
+        }
+
+        fn last_error() -> String {
+            // SAFETY: dlerror() returns null or a NUL-terminated message, valid until the next dl call on this thread
+            let message = unsafe { dlerror() };
+            if message.is_null() {
+                return "unknown error".to_string();
+            }
+            // SAFETY: as above, copied at once
+            unsafe { CStr::from_ptr(message) }.to_string_lossy().into_owned()
+        }
+    }
+
+    /// PHP's log messages (errors, warnings), from any PHP thread.
+    extern "C" fn php_log(message: *const c_char, length: usize) {
+        if message.is_null() {
+            return;
+        }
+        // SAFETY: sapi.c passes a buffer of `length` bytes that lives for this call
+        let bytes = unsafe { std::slice::from_raw_parts(message.cast::<u8>(), length) };
+        log(&String::from_utf8_lossy(bytes));
+    }
+
+    pub fn is_zts(api: &Api) -> bool {
+        // SAFETY: reads a compile-time constant of sapi.c, no arguments, no state
+        unsafe { (api.is_zts)() == 1 }
+    }
+
+    pub fn startup(api: &Api, settings: &[CString], env: &[(CString, Vec<u8>)], threads: usize) -> Result<(), String> {
+        let settings: Vec<*const c_char> = settings.iter().map(|s| s.as_ptr()).collect();
+        let env: Vec<Pair> = env
+            .iter()
+            .map(|(name, value)| Pair { name: name.as_ptr(), value: value.as_ptr().cast(), value_len: value.len() })
+            .collect();
+        let threads = c_int::try_from(threads).unwrap_or(c_int::MAX);
+        // SAFETY: every pointer refers to `settings`/`env` (and the CStrings behind them), alive for the call; sapi.c
+        // copies what it keeps. Called once per process (Php::start's STARTED guard), on the thread that will shut PHP
+        // down.
+        let result =
+            unsafe { (api.startup)(settings.as_ptr(), settings.len(), env.as_ptr(), env.len(), threads, php_log) };
+        match result {
+            0 => Ok(()),
+            -1 => Err("out of memory while starting PHP".to_string()),
+            -2 => Err("PHP's thread support did not start".to_string()),
+            _ => Err("PHP did not start: see the log".to_string()),
+        }
+    }
+
+    pub fn thread_start(api: &Api) {
+        // SAFETY: called once at the start of each request thread except the one that started PHP
+        unsafe { (api.thread_start)() }
+    }
+
+    pub fn thread_end(api: &Api) {
+        // SAFETY: called once at the end of each thread that called thread_start(), before shutdown()
+        unsafe { (api.thread_end)() }
+    }
+
+    pub fn shutdown(api: &Api) {
+        // SAFETY: on the thread that ran startup(), after every other request thread ended
+        unsafe { (api.shutdown)() }
+    }
+
+    pub fn handle(api: &Api, request: &Prepared, body: &[u8]) -> Response {
+        let server: Vec<Pair> = request
+            .server
+            .iter()
+            .map(|(name, value)| Pair { name: name.as_ptr(), value: value.as_ptr().cast(), value_len: value.len() })
+            .collect();
+        let c_request = RawRequest {
+            method: request.method.as_ptr(),
+            uri: request.uri.as_ptr(),
+            query: request.query.as_ptr(),
+            content_type: request.content_type.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
+            cookie: request.cookie.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
+            script: request.script.as_ptr(),
+            body: body.as_ptr(),
+            body_len: body.len(),
+            server: server.as_ptr(),
+            server_len: server.len(),
+        };
+        let mut out = RawResponse {
+            status: 0,
+            headers: ptr::null_mut(),
+            headers_len: 0,
+            body: ptr::null_mut(),
+            body_len: 0,
+            peak_memory: 0,
+            out_of_memory: 0,
+        };
+
+        // SAFETY: `c_request` points into `request`, `body` and `server`, all alive until the call returns; sapi.c
+        // does not keep them. This thread is a PHP request thread (startup() or thread_start() ran on it).
+        let result = unsafe { (api.handle)(&raw const c_request, &raw mut out) };
+        // SAFETY: the call filled `out` with malloc'd buffers of the given lengths (or null); copied before freeing
+        let (headers, body_bytes) = unsafe { (bytes(out.headers, out.headers_len), bytes(out.body, out.body_len)) };
+        let status = u16::try_from(out.status).unwrap_or(500);
+        let peak_memory = out.peak_memory;
+        let out_of_memory = out.out_of_memory != 0;
+        // SAFETY: frees the buffers the call allocated, once
+        unsafe { (api.response_free)(&raw mut out) };
+
+        if result != 0 {
+            return Response::text(500, "PHP could not start the request: see logs\\php.log");
+        }
+        if out_of_memory {
+            return Response::text(500, "The answer did not fit in memory.");
+        }
+
+        Response { status, headers: parse_headers(&headers), body: body_bytes, peak_memory }
+    }
+
+    /// # Safety
+    /// `data` is null or points to `len` readable bytes.
+    unsafe fn bytes(data: *const c_char, len: usize) -> Vec<u8> {
+        if data.is_null() || len == 0 {
+            return Vec::new();
+        }
+        // SAFETY: the caller's guarantee
+        unsafe { std::slice::from_raw_parts(data.cast::<u8>(), len) }.to_vec()
+    }
+
+    /// Makes `dir` the folder Windows looks in for DLLs, so the extensions find theirs (`libsqlite3.dll`, …).
+    #[cfg(windows)]
+    pub fn use_dll_dir(dir: &Path) -> Result<(), String> {
+        use std::os::windows::ffi::OsStrExt as _;
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn SetDllDirectoryW(path: *const u16) -> i32;
+        }
+
+        if !dir.is_dir() {
+            return Err(format!("{} is missing: reinstall the app.", dir.display()));
+        }
+        let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        // SAFETY: `wide` is a NUL-terminated UTF-16 path, alive for the call; Windows copies it
+        if unsafe { SetDllDirectoryW(wide.as_ptr()) } == 0 {
+            return Err(format!("SetDllDirectory({}) failed: {}", dir.display(), std::io::Error::last_os_error()));
+        }
+
+        Ok(())
+    }
+
+    /// Linux: libphp is found by the dynamic loader; nothing to do.
+    #[cfg(not(windows))]
+    #[allow(clippy::unnecessary_wraps)]
+    pub fn use_dll_dir(_dir: &Path) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn request_headers_become_http_variables() {
+        assert_eq!(server_key("Accept-Language").as_deref(), Some("HTTP_ACCEPT_LANGUAGE"));
+        assert_eq!(server_key("x-requested-with").as_deref(), Some("HTTP_X_REQUESTED_WITH"));
+        assert_eq!(server_key("Content-Type"), None);
+        assert_eq!(server_key("content-length"), None);
+        assert_eq!(server_key("Proxy"), None, "httpoxy");
+        assert_eq!(server_key("bad name"), None);
+    }
+
+    #[test]
+    fn header_lines_become_pairs() {
+        let pairs = parse_headers(b"Content-type: text/html; charset=UTF-8\nSet-Cookie: a=b; path=/\nbroken\n");
+        assert_eq!(
+            pairs,
+            [
+                ("Content-type".to_string(), "text/html; charset=UTF-8".to_string()),
+                ("Set-Cookie".to_string(), "a=b; path=/".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn settings_come_in_order_and_env_never_leaks_the_root() {
+        let data = DataDir::new(Path::new("/tmp/x"));
+        let mut options = EmbedOptions::bundled(Path::new("/opt/app"), data, "app.desktop");
+        options.extension_dir = None;
+        options.settings.push("memory_limit=1G".to_string());
+        let settings = options.all_settings();
+        let default = settings.iter().position(|s| s == "memory_limit=512M").unwrap();
+        let app = settings.iter().position(|s| s == "memory_limit=1G").unwrap();
+        assert!(default < app, "PHP keeps the last setting of a name");
+        assert!(settings.contains(&"upload_tmp_dir=/tmp/x/temp".to_string()));
+
+        options.env.push(("APP_SECRET".to_string(), "s".to_string()));
+        let env = options.environment();
+        assert_eq!(env[0], ("CONFIG".to_string(), "app.desktop".to_string()));
+        assert!(env.contains(&("NOIRAPI_ROOT".to_string(), String::new())));
+        assert!(env.contains(&("APP_SECRET".to_string(), "s".to_string())));
+    }
+
+    #[test]
+    fn a_request_is_described_as_a_web_server_would() {
+        let site = Site {
+            script: cstring("/opt/app/app.phar").unwrap(),
+            docroot: "/opt/app".into(),
+            host: "app.localhost".into(),
+            file_roots: Vec::new(),
+        };
+        let request = Request {
+            method: "post".into(),
+            uri: "/a/b?x=1&y=2".into(),
+            headers: vec![("Content-Type".into(), "application/json".into()), ("Cookie".into(), "s=1".into())],
+            body: b"{}".to_vec(),
+        };
+        let prepared = Prepared::new(&site, &request).unwrap();
+        let server: Vec<(String, String)> = prepared
+            .server
+            .iter()
+            .map(|(k, v)| (k.to_string_lossy().into_owned(), String::from_utf8_lossy(v).into_owned()))
+            .collect();
+        let get = |key: &str| server.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+        assert_eq!(get("REQUEST_METHOD"), Some("POST"));
+        assert_eq!(get("QUERY_STRING"), Some("x=1&y=2"));
+        assert_eq!(get("SCRIPT_NAME"), Some("/a/b"));
+        assert_eq!(get("CONTENT_LENGTH"), Some("2"));
+        assert_eq!(get("CONTENT_TYPE"), Some("application/json"));
+        assert_eq!(get("HTTP_COOKIE"), Some("s=1"));
+        assert_eq!(get("HTTP_CONTENT_TYPE"), None);
+        assert_eq!(prepared.cookie.as_deref(), Some(c"s=1"));
+        assert!(Prepared::new(&site, &Request::get("/nul\0")).is_none());
+    }
+}

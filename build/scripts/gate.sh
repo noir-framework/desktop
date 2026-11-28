@@ -7,7 +7,7 @@
 # | PHP tool            | here                                                                       |
 # | php-cs-fixer, phpcs | cargo fmt --check (rustfmt.toml)                                           |
 # | PHPStan, Psalm      | the compiler + clippy pedantic, -D warnings, for Linux and Windows (cfg(windows)) |
-# | PHPUnit             | cargo test (noirapi-shell-php's tests start a real php -S)                 |
+# | PHPUnit             | cargo test (noirapi-shell-php's tests run real PHP: Debian's libphp)       |
 # | composer audit      | cargo deny check (advisories, licences, bans, sources: deny.toml)          |
 # | unused dependencies | cargo machete                                                              |
 #
@@ -20,11 +20,11 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/limits.sh"
 
 SHELL_REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-TAURI_IMAGE=noirapi-desktop-tauri:2.12.6
+TAURI_IMAGE=noirapi-desktop-tauri:2.12.6-embed
 OUTDATED=${1:-}
 
 if ! docker image inspect "$TAURI_IMAGE" > /dev/null 2>&1; then
-    docker build -t "$TAURI_IMAGE" -f "$SHELL_REPO/build/docker/tauri.Dockerfile" "$SHELL_REPO/build/docker"
+    docker build "${BUILD_LIMITS[@]}" -t "$TAURI_IMAGE" -f "$SHELL_REPO/build/docker/tauri.Dockerfile" "$SHELL_REPO/build/docker"
 fi
 
 docker run --rm "${LIMITS[@]}" \
@@ -43,6 +43,7 @@ docker run --rm "${LIMITS[@]}" \
         for app in examples/*/; do
             mkdir -p "$app/build/frontend"
             [ -f "$app/build/build-id" ] || echo gate > "$app/build/build-id"
+            [ -f "$app/build/integrity" ] || : > "$app/build/integrity"
             [ -f "$app/build/frontend/index.html" ] || cp build/templates/frontend/index.html "$app/build/frontend/"
             [ -f "$app/src-tauri/icons/icon.ico" ] || (cd "$app/src-tauri" && cargo tauri icon ../assets/icon-source.png -o icons > /dev/null 2>&1)
         done
@@ -51,6 +52,8 @@ docker run --rm "${LIMITS[@]}" \
         step cargo fmt --all --check
         step cargo clippy --workspace --all-targets --locked -- -D warnings
         step cargo xwin clippy --workspace --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings
+        # libnoirapi.so for the embedded-PHP tests (tests/embed.rs loads it as the shell loads noirapi.dll)
+        step cargo build -p noirapi-php --locked
         step cargo test --workspace --locked
         step cargo deny --locked check
         step cargo machete

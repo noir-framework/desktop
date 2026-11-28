@@ -1,6 +1,6 @@
 [package]
 name = "noirapi-shell-php"
-description = "The PHP side of the noirapi desktop shell: runs the app's PHP as a child process and prepares its writable root. No Tauri, so it is tested on Linux."
+description = "The PHP side of the noirapi desktop shell: runs the app's PHP inside the shell (an embedded SAPI) and prepares its writable root. No Tauri, so it is tested on Linux."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,9 +10,11 @@ publish.workspace = true
 
 [dependencies]
 getrandom.workspace = true
+sha2.workspace = true
 
-[target.'cfg(windows)'.dependencies]
-win32job.workspace = true
+[dev-dependencies]
+serde_json.workspace = true
+
 
 [lints]
 workspace = true

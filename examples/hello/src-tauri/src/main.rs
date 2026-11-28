@@ -7,7 +7,10 @@ use noirapi_shell::ShellConfig;
 
 fn main() {
     noirapi_shell::run(
-        ShellConfig::new("hello.desktop", include_str!("../../build/build-id")).data_dir("storage"),
+        ShellConfig::new("hello.desktop", include_str!("../../build/build-id"))
+            // the build's files, checked at every launch before PHP is loaded (build.sh writes the list)
+            .sealed(include_str!("../../build/integrity"))
+            .data_dir("storage"),
         tauri::generate_context!(),
     );
 }

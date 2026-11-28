@@ -1,0 +1,430 @@
+/*
+ * The noirapi desktop shell's PHP SAPI: PHP runs inside the shell's own process, with no php -S and no port.
+ *
+ * Built into noirapi.dll (crates/noirapi-php), which the shell loads after checking the installed files. The shell
+ * (noirapi-shell-php, src/embed.rs) starts PHP once (nsp_startup), then runs requests on a few threads
+ * (nsp_thread_start, nsp_handle, nsp_thread_end), and stops it on exit (nsp_shutdown). One request is a full PHP request, as under
+ * php-fpm: start, run the script (the app's app.phar), shut down; nothing survives it but OPcache.
+ *
+ * - Settings: the same "key=value" strings php -S got as -d, parsed by PHP's own php_ini_builder_define(), so they mean
+ *   exactly what they meant on the command line. No php.ini is read (php_ini_ignore).
+ * - Request: method, URI, query, content type, cookies, the body (php://input; multipart bodies become $_FILES through
+ *   PHP's own rfc1867 handler) and every $_SERVER entry come from the shell; nothing is read from the process.
+ * - getenv(): answered from the shell's map (CONFIG, NOIRAPI_DATA, the app's secret) before the process environment,
+ *   so the secret never has to be put in the environment.
+ * - Response: the status, the header lines and the body are collected in malloc'd buffers the shell copies and frees
+ *   (nsp_response_free).
+ * - Thread safety: on a ZTS build (Windows, php8ts.dll) every request thread has its own PHP globals (ts_resource);
+ *   on an NTS build (Debian's libphp, the Linux tests) the shell uses one thread.
+ *
+ * Reference: PHP's own sapi/embed/php_embed.c and sapi/cli/php_cli_server.c (8.5.13), and FrankenPHP's frankenphp.c.
+ *
+ * History:
+ * - CREATED 2026-11-28 for the plan step E1 (PHP inside the shell): the user's request "embed the php into the rust
+ *   shell, and we dont need to have external php -S process".
+ * - CHANGES 2026-11-28: moved into noirapi.dll (crates/noirapi-php), so the exe no longer imports php8ts.dll and the
+ *   shell can check PHP's files before anything of PHP is loaded (the user's "ok build the noirapi.dll").
+ */
+
+#include <php.h>
+#include <SAPI.h>
+#include <php_main.h>
+#include <php_variables.h>
+#include <php_ini_builder.h>
+#include <zend_signal.h>
+
+#ifdef PHP_WIN32
+# include <fcntl.h>
+# include <io.h>
+#endif
+
+#include <stdlib.h>
+#include <string.h>
+
+/* ---- the shell's side (src/embed.rs mirrors these structs) ---- */
+
+/* One name/value pair: a $_SERVER entry or an environment variable. The name is NUL-terminated. */
+typedef struct nsp_pair {
+    const char *name;
+    const char *value;
+    size_t value_len;
+} nsp_pair;
+
+typedef struct nsp_request {
+    const char *method;       /* NUL-terminated, e.g. "GET" */
+    const char *uri;          /* path and query, NUL-terminated */
+    const char *query;        /* the query without '?', NUL-terminated, "" for none */
+    const char *content_type; /* NULL for none */
+    const char *cookie;       /* the Cookie header, NULL for none */
+    const char *script;       /* the file PHP runs (app.phar), NUL-terminated */
+    const unsigned char *body;
+    size_t body_len;
+    const nsp_pair *server;   /* $_SERVER */
+    size_t server_len;
+} nsp_request;
+
+typedef struct nsp_response {
+    int status;
+    char *headers;            /* "Name: value\n" lines, malloc'd */
+    size_t headers_len;
+    char *body;               /* malloc'd */
+    size_t body_len;
+    size_t peak_memory;       /* memory_get_peak_usage() of the request */
+    int out_of_memory;        /* a buffer could not grow: headers or body are incomplete */
+} nsp_response;
+
+typedef void (*nsp_log_fn)(const char *message, size_t length);
+
+/* ---- state ---- */
+
+typedef struct buffer {
+    char *data;
+    size_t len;
+    size_t cap;
+} buffer;
+
+/* SG(server_context) of a running request */
+typedef struct context {
+    const nsp_request *request;
+    size_t body_read;
+    buffer headers;
+    buffer body;
+    int status;
+    int out_of_memory;
+} context;
+
+static nsp_log_fn log_fn = NULL;
+static nsp_pair *env = NULL;
+static size_t env_len = 0;
+static char *ini_entries = NULL;
+
+static int append(context *c, buffer *b, const char *data, size_t len)
+{
+    if (len > b->cap - b->len) {
+        size_t cap = b->cap ? b->cap : 8192;
+        while (cap - b->len < len) {
+            if (cap > ((size_t) -1) / 2) {
+                c->out_of_memory = 1;
+                return 0;
+            }
+            cap *= 2;
+        }
+        char *grown = realloc(b->data, cap);
+        if (grown == NULL) {
+            c->out_of_memory = 1;
+            return 0;
+        }
+        b->data = grown;
+        b->cap = cap;
+    }
+    memcpy(b->data + b->len, data, len);
+    b->len += len;
+
+    return 1;
+}
+
+static context *current(void)
+{
+    return (context *) SG(server_context);
+}
+
+/* ---- the SAPI ---- */
+
+static int nsp_module_startup(sapi_module_struct *module)
+{
+    return php_module_startup(module, NULL);
+}
+
+static int nsp_deactivate(void)
+{
+    return SUCCESS;
+}
+
+static size_t nsp_ub_write(const char *str, size_t len)
+{
+    context *c = current();
+    if (c != NULL) {
+        append(c, &c->body, str, len);
+    } else if (log_fn != NULL) {
+        /* output outside a request (startup): to the log, not lost */
+        log_fn(str, len);
+    }
+
+    return len;
+}
+
+static void nsp_flush(void *server_context)
+{
+    (void) server_context;
+}
+
+static char *nsp_getenv(const char *name, size_t name_len)
+{
+    for (size_t i = 0; i < env_len; i++) {
+        if (strlen(env[i].name) == name_len && memcmp(env[i].name, name, name_len) == 0) {
+            /* sapi_getenv() estrdup()s it */
+            return (char *) env[i].value;
+        }
+    }
+
+    return NULL;
+}
+
+static int nsp_send_headers(sapi_headers_struct *headers)
+{
+    context *c = current();
+    if (c == NULL) {
+        return SAPI_HEADER_SENT_SUCCESSFULLY;
+    }
+
+    c->status = headers->http_response_code > 0 ? headers->http_response_code : 200;
+
+    zend_llist_position pos;
+    sapi_header_struct *h = (sapi_header_struct *) zend_llist_get_first_ex(&headers->headers, &pos);
+    while (h != NULL) {
+        append(c, &c->headers, h->header, h->header_len);
+        append(c, &c->headers, "\n", 1);
+        h = (sapi_header_struct *) zend_llist_get_next_ex(&headers->headers, &pos);
+    }
+
+    return SAPI_HEADER_SENT_SUCCESSFULLY;
+}
+
+static size_t nsp_read_post(char *buffer, size_t count)
+{
+    context *c = current();
+    if (c == NULL) {
+        return 0;
+    }
+
+    size_t left = c->request->body_len - c->body_read;
+    size_t n = count < left ? count : left;
+    if (n > 0) {
+        memcpy(buffer, c->request->body + c->body_read, n);
+        c->body_read += n;
+    }
+
+    return n;
+}
+
+static char *nsp_read_cookies(void)
+{
+    context *c = current();
+
+    return c != NULL ? (char *) c->request->cookie : NULL;
+}
+
+static void nsp_register_variables(zval *track_vars)
+{
+    context *c = current();
+    if (c == NULL) {
+        return;
+    }
+
+    for (size_t i = 0; i < c->request->server_len; i++) {
+        const nsp_pair *p = &c->request->server[i];
+        php_register_variable_safe(p->name, p->value, p->value_len, track_vars);
+    }
+}
+
+static void nsp_log_message(const char *message, int syslog_type)
+{
+    (void) syslog_type;
+    if (log_fn != NULL) {
+        log_fn(message, strlen(message));
+    }
+}
+
+static sapi_module_struct nsp_module = {
+    .name = "noirapi-shell",
+    .pretty_name = "noirapi desktop shell",
+    .startup = nsp_module_startup,
+    .shutdown = php_module_shutdown_wrapper,
+    .deactivate = nsp_deactivate,
+    .ub_write = nsp_ub_write,
+    .flush = nsp_flush,
+    .getenv = nsp_getenv,
+    .sapi_error = zend_error,
+    .send_headers = nsp_send_headers,
+    .read_post = nsp_read_post,
+    .read_cookies = nsp_read_cookies,
+    .register_server_variables = nsp_register_variables,
+    .log_message = nsp_log_message,
+};
+
+/* ---- what the shell calls ---- */
+
+/* 1 on a thread-safe build (more than one request thread), 0 otherwise. */
+int nsp_is_zts(void)
+{
+#ifdef ZTS
+    return 1;
+#else
+    return 0;
+#endif
+}
+
+/*
+ * Starts PHP on the calling thread, which may then run requests itself. settings: "key=value" strings, as php -S got
+ * them after -d. environment: what getenv() answers before the process environment (copied). threads: how many
+ * threads will run requests. Returns 0, or a negative number for the step that failed.
+ */
+int nsp_startup(const char *const *settings, size_t settings_len, const nsp_pair *environment, size_t environment_len,
+                int threads, nsp_log_fn log)
+{
+    log_fn = log;
+
+    env = calloc(environment_len ? environment_len : 1, sizeof(nsp_pair));
+    if (env == NULL) {
+        return -1;
+    }
+    for (size_t i = 0; i < environment_len; i++) {
+        char *name = strdup(environment[i].name);
+        char *value = malloc(environment[i].value_len + 1);
+        if (name == NULL || value == NULL) {
+            free(name);
+            free(value);
+            return -1;
+        }
+        memcpy(value, environment[i].value, environment[i].value_len);
+        value[environment[i].value_len] = '\0';
+        env[i].name = name;
+        env[i].value = value;
+        env[i].value_len = environment[i].value_len;
+        env_len = i + 1;
+    }
+
+#ifdef ZTS
+    if (!php_tsrm_startup_ex(threads > 0 ? threads : 1)) {
+        return -2;
+    }
+#else
+    (void) threads;
+#endif
+    zend_signal_startup();
+    sapi_startup(&nsp_module);
+
+#ifdef PHP_WIN32
+    /* as php.exe does: files and streams are binary unless asked otherwise */
+    _fmode = _O_BINARY;
+#endif
+
+    /* after sapi_startup(), which clears ini_entries */
+    struct php_ini_builder ini;
+    php_ini_builder_init(&ini);
+    for (size_t i = 0; i < settings_len; i++) {
+        php_ini_builder_define(&ini, settings[i]);
+    }
+    ini_entries = php_ini_builder_finish(&ini);
+    nsp_module.ini_entries = ini_entries;
+    nsp_module.php_ini_ignore = 1;
+    nsp_module.php_ini_ignore_cwd = 1;
+    nsp_module.phpinfo_as_text = 1;
+
+    if (nsp_module.startup(&nsp_module) == FAILURE) {
+        return -3;
+    }
+
+    return 0;
+}
+
+/* Gives a request thread its own PHP globals (ZTS). Called once on every request thread but the one that started PHP. */
+void nsp_thread_start(void)
+{
+#ifdef ZTS
+    (void) ts_resource(0);
+#endif
+}
+
+/* Frees what nsp_thread_start() made, before the thread ends. */
+void nsp_thread_end(void)
+{
+#ifdef ZTS
+    ts_free_thread();
+#endif
+}
+
+/*
+ * Runs one request on the calling thread. Fills response (free it with nsp_response_free) and returns 0, or -1 when
+ * PHP could not start the request (response then holds whatever came out, usually nothing).
+ */
+int nsp_handle(const nsp_request *request, nsp_response *response)
+{
+    context c;
+    memset(&c, 0, sizeof(c));
+    c.request = request;
+    c.status = 200;
+    memset(response, 0, sizeof(*response));
+
+    SG(server_context) = &c;
+    SG(options) |= SAPI_OPTION_NO_CHDIR;
+    SG(request_info).request_method = request->method;
+    SG(request_info).query_string = (char *) request->query;
+    SG(request_info).request_uri = (char *) request->uri;
+    SG(request_info).path_translated = (char *) request->script;
+    SG(request_info).content_type = request->content_type;
+    SG(request_info).content_length = (zend_long) request->body_len;
+    SG(request_info).proto_num = 1001;
+    SG(request_info).headers_only = strcmp(request->method, "HEAD") == 0;
+    SG(sapi_headers).http_response_code = 200;
+
+    int result = -1;
+    if (php_request_startup() == SUCCESS) {
+        zend_file_handle file;
+        zend_stream_init_filename(&file, request->script);
+        file.primary_script = 1;
+
+        zend_try {
+            php_execute_script(&file);
+        } zend_end_try();
+
+        zend_destroy_file_handle(&file);
+        response->peak_memory = zend_memory_peak_usage(false);
+        result = 0;
+    }
+    /* sends the headers if nothing was printed, flushes the output, ends the request */
+    php_request_shutdown(NULL);
+    SG(server_context) = NULL;
+    SG(request_info).request_method = NULL;
+    SG(request_info).query_string = NULL;
+    SG(request_info).request_uri = NULL;
+    SG(request_info).path_translated = NULL;
+    SG(request_info).content_type = NULL;
+
+    response->status = c.status;
+    response->headers = c.headers.data;
+    response->headers_len = c.headers.len;
+    response->body = c.body.data;
+    response->body_len = c.body.len;
+    response->out_of_memory = c.out_of_memory;
+
+    return result;
+}
+
+void nsp_response_free(nsp_response *response)
+{
+    free(response->headers);
+    free(response->body);
+    response->headers = NULL;
+    response->body = NULL;
+}
+
+/* Stops PHP: on the thread that started it, after every other request thread called nsp_thread_end(). */
+void nsp_shutdown(void)
+{
+    php_module_shutdown();
+    sapi_shutdown();
+#ifdef ZTS
+    tsrm_shutdown();
+#endif
+    free(ini_entries);
+    ini_entries = NULL;
+    for (size_t i = 0; i < env_len; i++) {
+        free((char *) env[i].name);
+        free((char *) env[i].value);
+    }
+    free(env);
+    env = NULL;
+    env_len = 0;
+    log_fn = NULL;
+}

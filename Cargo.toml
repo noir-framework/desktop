@@ -2,7 +2,7 @@
 # (main.rs, tauri.conf.json, icons) stays in the app's repo, e.g. myapp/desktop/src-tauri.
 [workspace]
 resolver = "3"
-members = ["crates/noirapi-shell", "crates/noirapi-shell-php", "examples/hello/src-tauri"]
+members = ["crates/noirapi-shell", "crates/noirapi-shell-php", "crates/noirapi-php", "examples/hello/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"
@@ -20,13 +20,15 @@ tauri = { version = "=2.12.7", features = [] }
 tauri-build = { version = "=2.7.6", features = [] }
 serde_json = "1.0.154"
 getrandom = "0.3"
-win32job = "2.1.0"
 iana-time-zone = "0.1.65"
+cc = "1.11.3"
+sha2 = "0.10.9"
 
 # The Rust half of the quality gate (build/scripts/gate.sh): clippy pedantic, warnings are errors (-D warnings),
-# no unsafe code, no unwrap()/expect() outside tests.
+# no unsafe code outside the module that calls the embedded PHP (noirapi-shell-php's embed::ffi, each call with a
+# SAFETY comment), noirapi-php (the C table) and Windows calls that need it, no unwrap()/expect() outside tests.
 [workspace.lints.rust]
-unsafe_code = "forbid"
+unsafe_code = "deny"
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }

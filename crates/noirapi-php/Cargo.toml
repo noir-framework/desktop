@@ -1,0 +1,20 @@
+[package]
+name = "noirapi-php"
+description = "noirapi.dll: the embedded PHP's SAPI (csrc/sapi.c) linked to PHP. The shell loads it only after it has checked the installed files, so nothing of PHP is loaded before that check."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+# noirapi.dll on Windows, libnoirapi.so on Linux (the tests)
+name = "noirapi"
+crate-type = ["cdylib"]
+
+[build-dependencies]
+cc.workspace = true
+
+[lints]
+workspace = true

@@ -2,7 +2,7 @@
 # cross-compilation from Linux": cargo-xwin downloads the MSVC CRT + Windows SDK libraries (accepting Microsoft's
 # licence) and links with clang/lld; makensis builds the installer (NSIS only: WiX/MSI needs Windows).
 #
-#   docker build -t noirapi-desktop-tauri:2.12.6 -f build/docker/tauri.Dockerfile build/docker
+#   docker build -t noirapi-desktop-tauri:2.12.6-embed -f build/docker/tauri.Dockerfile build/docker
 #
 # Every version is pinned; bump them together and rebuild. The first layers are an earlier app's desktop/docker/
 # tauri.Dockerfile, byte for byte, so Docker reuses that image's layers; the gate's tools come after them.
@@ -31,7 +31,7 @@ RUN rustup target add x86_64-pc-windows-msvc \
 
 # The Rust gate (build/scripts/gate.sh): rustfmt + clippy, cargo-deny (advisories, licences, sources),
 # cargo-machete (unused dependencies), cargo-outdated. Tauri's Linux libraries (WebKitGTK, GTK) so the shell's
-# tests and a Linux clippy run here; php-cli for noirapi-shell-php's tests against a real `php -S`.
+# tests and a Linux clippy run here; php-cli for staging-time scripts.
 ARG CARGO_DENY_VERSION=0.22.1
 ARG CARGO_MACHETE_VERSION=0.10.1
 ARG CARGO_OUTDATED_VERSION=0.20.0
@@ -50,8 +50,26 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends git \
  && rm -rf /var/lib/apt/lists/*
 
+# PHP inside the shell (the plan E1; crates/noirapi-shell-php/build.rs): for Windows, the official thread-safe build's
+# devel pack (headers, php8ts.lib), pinned by its sha256 from https://downloads.php.net/~windows/releases/releases.json
+# and bumped with build/docker/php.Dockerfile; for the Linux tests, Debian's NTS libphp and headers
+ARG PHP_WIN_VERSION=8.5.13
+ARG PHP_WIN_DEVEL_SHA256=771a2834aaa0ba1fd1385c7bc6df3c2873a294c0838e99a553f43208769ea744
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libphp8.4-embed php8.4-dev unzip \
+ && rm -rf /var/lib/apt/lists/* \
+ && zip="php-devel-pack-${PHP_WIN_VERSION}-Win32-vs17-x64.zip" \
+ && { curl -fsSL -o /tmp/devel.zip "https://downloads.php.net/~windows/releases/${zip}" \
+      || curl -fsSL -o /tmp/devel.zip "https://downloads.php.net/~windows/releases/archives/${zip}"; } \
+ && echo "${PHP_WIN_DEVEL_SHA256}  /tmp/devel.zip" | sha256sum -c - \
+ && unzip -q /tmp/devel.zip -d /opt \
+ && mv "/opt/php-${PHP_WIN_VERSION}-devel-vs17-x64" /opt/php-devel-win \
+ && rm /tmp/devel.zip
+
 # the cargo registry, the xwin SDK cache and the target dir live in named volumes (see build/scripts/build.sh)
 ENV CARGO_TARGET_DIR=/target \
+    PHP_DEVEL_DIR=/opt/php-devel-win \
+    PHP_CONFIG=php-config8.4 \
     XWIN_CACHE_DIR=/xwin-cache \
     XWIN_ACCEPT_LICENSE=1
 

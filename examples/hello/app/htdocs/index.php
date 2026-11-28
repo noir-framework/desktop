@@ -5,7 +5,8 @@
 declare(strict_types=1);
 
 $rows = [
-    'PHP'          => PHP_VERSION . (PHP_ZTS ? ' ZTS' : ' NTS') . ' ' . PHP_OS_FAMILY,
+    'PHP'          => PHP_VERSION . (PHP_ZTS ? ' ZTS' : ' NTS') . ' ' . PHP_OS_FAMILY . ', SAPI ' . PHP_SAPI,
+    'host'         => (string) ($_SERVER['HTTP_HOST'] ?? ''),
     'CONFIG'       => (string) getenv('CONFIG'),
     'NOIRAPI_DATA' => (string) getenv('NOIRAPI_DATA'),
     'secret'       => strlen((string) getenv('NOIRAPI_SECRET_KEY')) . ' characters',

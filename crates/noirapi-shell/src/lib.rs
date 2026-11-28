@@ -7,6 +7,7 @@
 //! ```ignore
 //! noirapi_shell::run(
 //!     ShellConfig::new("myapp.desktop", include_str!("../../build/build-id"))
+//!         .sealed(include_str!("../../build/integrity"))
 //!         .setting("upload_max_filesize=45M")
 //!         .data_dir("storage")
 //!         .warm_up(&["/", "/admin/"]),
@@ -14,21 +15,32 @@
 //! );
 //! ```
 //!
+//! PHP runs **inside the shell's own process** (`noirapi-shell-php`'s embedded PHP, a few request threads), and the
+//! window reaches it through a **custom URI scheme** ([`webview::SCHEME`]: `http://app.localhost/` on Windows): there
+//! is no TCP port, so no other program on the PC can reach the app, and no gate is needed.
+//!
 //! What happens at launch:
-//! 1. PHP starts first (`noirapi-shell-php`), before the window is built, so the two start in parallel.
-//! 2. The window shows the app's loading page (`frontendDist`) until PHP reports that it listens.
+//! 1. On its own thread, before the window is built: the installed files are checked against the list compiled into
+//!    the exe ([`ShellConfig::sealed`], `noirapi-shell-php`'s `integrity`), then PHP is loaded (`noirapi.dll`) and
+//!    started, so the two start in parallel. A changed or extra file stops the launch before any of it is loaded.
+//! 2. The window is built hidden, painted the page colour, shown cloaked (Windows draws nothing of it), and uncloaked
+//!    when the loading page (`frontendDist`: a spinner) says it has painted (a request to [`webview::PAINTED_PATH`]),
+//!    so WebView2's own start (a blank window, white or dark, for a moment after the page has loaded) is never seen;
+//!    at most [`REVEAL_TIMEOUT`] later.
 //! 3. The first pages are requested once (warm-up: OPcache compiles while WebView2 is still starting).
-//! 4. The window goes to the gate URL, which sets the per-launch cookie, then to `/`.
-//! 5. On exit (or a crash: the Job Object) PHP ends with the shell.
+//! 4. Once the loading page is on screen, the window goes to the app's `/`; the spinner stays until that page paints.
+//! 5. On exit PHP stops (best effort: a request still running is not waited for long).
 //!
-//! In the window (module [`webview`], each part switchable in [`ShellConfig`]): the page colour and the user's colour
-//! mode (`data\ui-theme`) from the first frame, so nothing flashes white; documents behind `target=_blank` links (a
-//! PDF) in app windows of their own, signed in, without an address bar; downloads shown in Explorer; web links in the
-//! PC's browser; no right-click menu and no touchpad back/forward swipe (release builds).
+//! In the window (module [`webview`], each part switchable in [`ShellConfig`] unless said): files dragged in from
+//! Explorer reach the page (HTML5 drag and drop, for an upload drop zone; always on); the page colour and the user's
+//! colour mode (`data\ui-theme`) from the first frame, so nothing flashes white; documents behind `target=_blank` links
+//! (a PDF) in app windows of their own, signed in, without an address bar; downloads shown in Explorer; web links in
+//! the PC's browser; no right-click menu and no touchpad back/forward swipe (release builds).
 //!
-//! Every PHP setting is on the command line (`-n -d …`); the writable root is `%LOCALAPPDATA%\<identifier>\`
-//! (`NOIRAPI_DATA`); the per-install secret (`data\secret.key`) reaches PHP in the environment variable the app
-//! names ([`ShellConfig::secret_env`]). The PHP time zone is the PC's, unless the app fixes one.
+//! Every PHP setting is a `-d` string as before (no php.ini); the writable root is `%LOCALAPPDATA%\<identifier>\`
+//! (`NOIRAPI_DATA`); the per-install secret (`data\secret.key`) reaches PHP's `getenv()` under the name the app gives
+//! ([`ShellConfig::secret_env`]), never through the process environment. The PHP time zone is the PC's, unless the
+//! app fixes one.
 //!
 //! History:
 //! - CREATED 2026-11-27 from an earlier app's `desktop/src-tauri/src/lib.rs` (the window half), for the common shell
@@ -37,20 +49,30 @@
 //! - CHANGES 2026-11-27: an earlier app's window work since the extraction (no flash at start, PDF windows, downloads
 //!   in Explorer, no right-click menu or swipe navigation) as [`webview`] and `ShellConfig` switches; links outside
 //!   the app open in the PC's browser instead of the app window.
+//! - CHANGES 2026-11-28: PHP inside the shell and the custom scheme instead of a `php -S` child behind a port and a
+//!   cookie gate (`the plan` E1, E2); [`ShellConfig::threads`]; files dragged from Explorer reach the page as HTML5 drop
+//!   events (`the plan` E7).
+//! - CHANGES 2026-11-28: the installed files are checked before PHP is loaded ([`ShellConfig::sealed`], `the plan` E9);
+//!   windows are built hidden and shown when their first page has loaded, from the user's "spinner on the screen before
+//!   starts loading anything so this (rare occurance) white screen will be completely off view".
 
 pub mod webview;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::borrow::Cow;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use noirapi_shell_php::{CliServer, DataDir, ServerOptions, StartError};
-use tauri::webview::{DownloadEvent, NewWindowResponse};
-use tauri::{AppHandle, Manager as _, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry};
+use noirapi_shell_php::{DataDir, EmbedOptions, Manifest, Php, Request, Response, StartError, integrity};
+use tauri::http;
+use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent};
+use tauri::{
+    AppHandle, Manager as _, RunEvent, UriSchemeResponder, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry,
+};
 
 use webview::Target;
-pub use webview::{DocumentWindow, PageColors, Rgb};
+pub use webview::{DocumentWindow, PageColors, Rgb, app_url};
 
 /// Labels of the document windows: each needs its own.
 static NEXT_WINDOW: AtomicUsize = AtomicUsize::new(1);
@@ -62,6 +84,9 @@ pub struct ShellConfig {
     pub config_name: String,
     /// the archive's build (`build/build-id`, compiled in): `temp\` is emptied when it changes
     pub build_id: String,
+    /// the build's files and their SHA-256 (`build/integrity`, compiled in), checked before PHP is loaded; empty: not
+    /// checked (a dev build)
+    pub integrity: String,
     /// the environment variable that carries the per-install secret to PHP
     pub secret_env: String,
     /// `-d` settings after the shell's defaults (extensions, limits, the app's own)
@@ -72,6 +97,8 @@ pub struct ShellConfig {
     pub data_dirs: Vec<String>,
     /// requested once before the window opens the app
     pub warm_up: Vec<String>,
+    /// PHP request threads (requests that run at once)
+    pub threads: usize,
     /// a fixed PHP time zone; `None`: the PC's
     pub time_zone: Option<String>,
     pub window: WindowSize,
@@ -105,11 +132,13 @@ impl ShellConfig {
         Self {
             config_name: config_name.to_string(),
             build_id: build_id.trim().to_string(),
+            integrity: String::new(),
             secret_env: "NOIRAPI_SECRET_KEY".to_string(),
             settings: Vec::new(),
             env: Vec::new(),
             data_dirs: Vec::new(),
             warm_up: vec!["/".to_string()],
+            threads: 4,
             time_zone: None,
             window: WindowSize::default(),
             page: PageColors::default(),
@@ -117,6 +146,16 @@ impl ShellConfig {
             show_downloads: true,
             desktop_pages: true,
         }
+    }
+
+    /// The list of the build's files and their hashes that `build/scripts/build.sh` writes to the app's
+    /// `build/integrity`: `.sealed(include_str!("../../build/integrity"))`. Every launch checks the installed files
+    /// against it before PHP is loaded and refuses to start when one is missing, changed or not part of the build. An
+    /// empty list (a build with `UNSEALED=1`, the dev loop's) is not checked.
+    #[must_use]
+    pub fn sealed(mut self, list: &str) -> Self {
+        list.clone_into(&mut self.integrity);
+        self
     }
 
     /// The app's page background (e.g. Bootstrap's `--bs-body-bg`), light and dark.
@@ -177,6 +216,13 @@ impl ShellConfig {
         self
     }
 
+    /// How many PHP requests run at once (default 4). Each thread holds PHP's per-request memory while it works.
+    #[must_use]
+    pub fn threads(mut self, threads: usize) -> Self {
+        self.threads = threads.max(1);
+        self
+    }
+
     #[must_use]
     pub fn time_zone(mut self, zone: &str) -> Self {
         self.time_zone = Some(zone.to_string());
@@ -198,15 +244,30 @@ impl ShellConfig {
     }
 }
 
-/// The running PHP, stopped on exit.
+/// The running PHP (once it has started), stopped on exit.
 #[derive(Default)]
-struct PhpState(Mutex<Option<CliServer>>);
+struct PhpState(Mutex<Option<Arc<Php>>>);
+
+impl PhpState {
+    fn get(&self) -> Option<Arc<Php>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+}
+
+/// How long the shell waits on exit for PHP to finish the requests it is running.
+const STOP_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// How long a window stays unseen at most while its first page loads ([`present`]).
+pub const REVEAL_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Starts the app: PHP, the window, and PHP's end with the shell. Returns when the app exits.
 pub fn run(config: ShellConfig, context: tauri::Context<Wry>) {
     let window = config.window;
     let built = tauri::Builder::default()
         .manage(PhpState::default())
+        .register_asynchronous_uri_scheme_protocol(webview::SCHEME, |ctx, request, responder| {
+            serve(ctx.app_handle(), ctx.webview_label(), request, responder);
+        })
         .setup(move |app| {
             // PHP first: it starts while WebView2 is still being created
             let handle = app.handle().clone();
@@ -225,6 +286,7 @@ pub fn run(config: ShellConfig, context: tauri::Context<Wry>) {
             let behaviour = Behaviour::new(&behaviour, theme);
             let main = app_window(builder, app.handle(), behaviour).build()?;
             paint(&main, behaviour.page);
+            present(&main);
 
             Ok(())
         })
@@ -240,11 +302,100 @@ pub fn run(config: ShellConfig, context: tauri::Context<Wry>) {
 
     app.run(|handle, event| {
         if let RunEvent::Exit = event {
-            let state = handle.state::<PhpState>();
-            // dropping the server stops PHP
-            drop(state.0.lock().unwrap_or_else(PoisonError::into_inner).take());
+            noirapi_shell_php::embed::note("exit: stopping PHP");
+            let php = handle.state::<PhpState>().0.lock().unwrap_or_else(PoisonError::into_inner).take();
+            stop(php);
+            noirapi_shell_php::embed::note("exit: done");
         }
     });
+}
+
+/// Stops PHP: the last reference to it shuts it down once its threads finish their requests. A request that is still
+/// running after [`STOP_TIMEOUT`] is not waited for: the process ends at once ([`end_now`]).
+fn stop(php: Option<Arc<Php>>) {
+    let Some(php) = php else { return };
+    let (done, wait) = mpsc::channel();
+    thread::spawn(move || {
+        drop(php);
+        let _ = done.send(());
+    });
+    if wait.recv_timeout(STOP_TIMEOUT).is_err() {
+        noirapi_shell_php::embed::note("exit: PHP did not stop in time; ending the process");
+        end_now();
+    }
+}
+
+/// Ends the process without the DLL unload code a normal exit runs: with a PHP thread still inside a request, that
+/// code could wait forever on a lock the thread holds (`php8ts.dll`, the extensions), leaving a windowless process.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn end_now() -> ! {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut std::ffi::c_void;
+        fn TerminateProcess(process: *mut std::ffi::c_void, code: u32) -> i32;
+    }
+    // SAFETY: the pseudo-handle of this process and an exit code; nothing is read or written. The data PHP wrote is
+    // already on disk (SQLite commits per request); what a request still running had not committed is lost either way.
+    unsafe {
+        TerminateProcess(GetCurrentProcess(), 0);
+    }
+    std::process::exit(0)
+}
+
+#[cfg(not(windows))]
+fn end_now() -> ! {
+    std::process::exit(0)
+}
+
+/// One request on the app's scheme: handed to a PHP thread, answered from there; the loading page's "painted" signal
+/// is the shell's own.
+fn serve(handle: &AppHandle, webview: &str, request: http::Request<Vec<u8>>, responder: UriSchemeResponder) {
+    // the loading page has painted (webview::PAINTED_PATH): its window goes on screen. Answered by the shell, not PHP.
+    if request.uri().path() == webview::PAINTED_PATH {
+        if let Some(window) = handle.get_webview_window(webview) {
+            reveal(&window);
+        }
+        responder.respond(to_http(Response { status: 204, ..Response::default() }));
+        return;
+    }
+    let Some(php) = handle.state::<PhpState>().get() else {
+        responder.respond(to_http(Response::text(503, "The app is starting.")));
+        return;
+    };
+    php.submit(from_http(request), move |response| responder.respond(to_http(response)));
+}
+
+/// What the window sent, for PHP: the method, the path and query (the scheme and host are the app's own), the
+/// headers and the body.
+fn from_http(request: http::Request<Vec<u8>>) -> Request {
+    let (parts, body) = request.into_parts();
+    let uri = parts.uri.path_and_query().map_or_else(|| "/".to_string(), ToString::to_string);
+    let headers = parts
+        .headers
+        .iter()
+        .map(|(name, value)| (name.as_str().to_string(), String::from_utf8_lossy(value.as_bytes()).into_owned()))
+        .collect();
+
+    Request { method: parts.method.as_str().to_string(), uri, headers, body }
+}
+
+/// PHP's answer for the window; a header WebView2 would refuse (not a valid name or value) is left out.
+fn to_http(response: Response) -> http::Response<Cow<'static, [u8]>> {
+    let mut builder = http::Response::builder().status(response.status);
+    for (name, value) in &response.headers {
+        if let (Ok(name), Ok(value)) =
+            (http::HeaderName::from_bytes(name.as_bytes()), http::HeaderValue::from_str(value))
+        {
+            builder = builder.header(name, value);
+        }
+    }
+
+    builder.body(Cow::Owned(response.body)).unwrap_or_else(|_| {
+        let mut fallback = http::Response::new(Cow::Borrowed(&b"Bad response"[..]));
+        *fallback.status_mut() = http::StatusCode::INTERNAL_SERVER_ERROR;
+        fallback
+    })
 }
 
 /// What every window of the app does (from [`ShellConfig`]): copied into the windows' handlers.
@@ -276,7 +427,21 @@ fn app_window<'a, M: tauri::Manager<Wry>>(
     handle: &AppHandle,
     behaviour: Behaviour,
 ) -> WebviewWindowBuilder<'a, Wry, M> {
-    let mut builder = builder.theme(behaviour.theme);
+    // the page gets files dragged in from Explorer as HTML5 drop events (an upload drop zone): on Windows Tauri's own
+    // handler would take them instead. A file dropped anywhere else would navigate to file:, which follow() refuses.
+    // built hidden, on screen once its first page has loaded (present, reveal): WebView2 starting up is a blank window
+    let mut builder = builder
+        .theme(behaviour.theme)
+        .additional_browser_args(webview::BROWSER_ARGS)
+        .visible(false)
+        .on_page_load(|window, payload| {
+            // not for the loading page: it says when it has painted (serve), which is later. WebView2's first frame
+            // comes well after a page has loaded.
+            if payload.event() == PageLoadEvent::Finished && !webview::is_loading_page(payload.url()) {
+                reveal(&window);
+            }
+        })
+        .disable_drag_drop_handler();
     if behaviour.desktop_pages && !cfg!(debug_assertions) {
         builder = builder.initialization_script(webview::PAGE_SCRIPT);
     }
@@ -284,7 +449,7 @@ fn app_window<'a, M: tauri::Manager<Wry>>(
     let opener = handle.clone();
     builder =
         builder.on_navigation(move |url| follow(&pages, url)).on_new_window(
-            move |url, features| match webview::target(&url, app_port(&opener)) {
+            move |url, features| match webview::target(&url) {
                 Target::App => document_window(&opener, url, features, behaviour)
                     .map_or(NewWindowResponse::Deny, |window| NewWindowResponse::Create { window }),
                 Target::Outside => {
@@ -322,14 +487,15 @@ fn document_window(
         });
     let window = app_window(builder, handle, behaviour).build().ok()?;
     paint(&window, behaviour.page);
+    present(&window);
 
     Some(window)
 }
 
 /// Whether the window may follow `url`: the app's pages yes; a web page or e-mail address goes to the PC's browser or
 /// mail program instead; anything else is refused.
-fn follow(handle: &AppHandle, url: &tauri::Url) -> bool {
-    match webview::target(url, app_port(handle)) {
+fn follow(_handle: &AppHandle, url: &tauri::Url) -> bool {
+    match webview::target(url) {
         Target::App => true,
         Target::Outside => {
             webview::open_outside(url);
@@ -352,20 +518,77 @@ fn paint(window: &WebviewWindow<Wry>, page: PageColors) {
     let _ = window.set_background_color(Some(page.for_theme(window.theme().ok()).color()));
 }
 
-/// The port of the app's PHP server, once it is up.
-fn app_port(handle: &AppHandle) -> Option<u16> {
-    handle.state::<PhpState>().0.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(CliServer::port)
+/// The windows shown but still cloaked ([`present`]), by label.
+static CLOAKED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Whether the main window is on screen ([`reveal`]): the app's first page waits for it ([`open_when_ready`]).
+static MAIN_ON_SCREEN: AtomicBool = AtomicBool::new(false);
+
+/// Puts a window built hidden ([`app_window`]) on screen without it being seen yet. On Windows it is shown *cloaked*:
+/// shown, so its WebView2 renders the page (a hidden window's renders nothing, and showing it then shows WebView2's
+/// blank start for a moment), but not drawn until [`reveal`]. Elsewhere it stays hidden until [`reveal`]. Either way it
+/// appears after [`REVEAL_TIMEOUT`] at the latest.
+fn present(window: &WebviewWindow<Wry>) {
+    if cloak(window, true) {
+        CLOAKED.lock().unwrap_or_else(PoisonError::into_inner).push(window.label().to_string());
+        let _ = window.show();
+    }
+    let window = window.clone();
+    thread::spawn(move || {
+        thread::sleep(REVEAL_TIMEOUT);
+        reveal(&window);
+    });
 }
 
-/// Starts PHP, then sends the window to the app, or shows why it could not start.
+/// Puts a window [`present`]ed on screen when its first page has painted (the loading page's signal) or loaded (any
+/// other page): uncloaks it, or shows it. Later calls do nothing.
+fn reveal(window: &WebviewWindow<Wry>) {
+    if window.label() == "main" {
+        MAIN_ON_SCREEN.store(true, Ordering::SeqCst);
+    }
+    let mut cloaked = CLOAKED.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(at) = cloaked.iter().position(|label| label == window.label()) {
+        cloaked.remove(at);
+        drop(cloaked);
+        cloak(window, false);
+    } else if window.is_visible().ok() == Some(false) {
+        drop(cloaked);
+        let _ = window.show();
+    }
+}
+
+/// Cloaks or uncloaks a window (DWM): a cloaked window counts as shown but is not drawn. `false` if that failed.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn cloak(window: &WebviewWindow<Wry>, on: bool) -> bool {
+    use std::ffi::c_void;
+
+    const DWMWA_CLOAK: u32 = 13;
+    #[link(name = "dwmapi")]
+    unsafe extern "system" {
+        fn DwmSetWindowAttribute(window: *mut c_void, attribute: u32, value: *const c_void, size: u32) -> i32;
+    }
+
+    let Ok(hwnd) = window.hwnd() else { return false };
+    let value = i32::from(on);
+    // SAFETY: a window of this process and a BOOL that lives for the call; DWM copies it
+    unsafe { DwmSetWindowAttribute(hwnd.0, DWMWA_CLOAK, (&raw const value).cast(), 4) == 0 }
+}
+
+/// No cloaking outside Windows: [`present`] leaves the window hidden instead.
+#[cfg(not(windows))]
+fn cloak(_window: &WebviewWindow<Wry>, _on: bool) -> bool {
+    false
+}
+
+/// Starts PHP, then sends the window to the app once the loading page is on screen (so the spinner is always the
+/// first thing seen, however quick PHP was), or shows why it could not start.
 fn open_when_ready(handle: &AppHandle, config: &ShellConfig) {
     let result = start_php(handle, config);
 
-    // the window is built right after this thread starts; wait for it if PHP was quicker
-    for _ in 0..200 {
-        if handle.get_webview_window("main").is_some() {
-            break;
-        }
+    // the window is built right after this thread starts and goes on screen when the loading page has painted; wait
+    // for that if PHP was quicker (at most REVEAL_TIMEOUT: the window is on screen by then anyway)
+    let waiting = Instant::now();
+    while !MAIN_ON_SCREEN.load(Ordering::SeqCst) && waiting.elapsed() < REVEAL_TIMEOUT {
         thread::sleep(Duration::from_millis(10));
     }
 
@@ -381,10 +604,12 @@ fn open_when_ready(handle: &AppHandle, config: &ShellConfig) {
     }
 }
 
-/// Prepares the writable root, starts PHP, warms the first pages; returns the window's first URL.
+/// Checks the installed files, prepares the writable root, starts PHP, warms the first pages; returns the window's
+/// first URL.
 fn start_php(handle: &AppHandle, config: &ShellConfig) -> Result<String, StartError> {
     let early = |message: String| StartError { message, log: std::path::PathBuf::new() };
     let install_dir = handle.path().resource_dir().map_err(|e| early(format!("resource dir: {e}")))?;
+    let checked = check_files(&install_dir, &config.integrity, &handle.package_info().name).map_err(early)?;
     let base = handle.path().app_local_data_dir().map_err(|e| early(format!("local data dir: {e}")))?;
     let data = DataDir::new(&base);
 
@@ -392,20 +617,38 @@ fn start_php(handle: &AppHandle, config: &ShellConfig) -> Result<String, StartEr
     data.prepare(&config.build_id, &dirs).map_err(|e| early(format!("preparing {}: {e}", data.base().display())))?;
     let secret = data.secret().map_err(|e| early(format!("secret.key: {e}")))?;
 
-    let mut options = ServerOptions::bundled(&install_dir, data, &config.config_name, &handle.config().identifier);
+    let mut options = EmbedOptions::bundled(&install_dir, data, &config.config_name);
+    options.threads = config.threads;
     options.settings.extend(config.time_zone_setting());
     options.settings.extend(config.settings.iter().cloned());
     options.env.push((config.secret_env.clone(), secret));
     options.env.extend(config.env.iter().cloned());
 
-    let server = CliServer::start(&options)?;
+    let php = Php::start(&options)?;
+    noirapi_shell_php::embed::note(&checked);
     let paths: Vec<&str> = config.warm_up.iter().map(String::as_str).collect();
-    server.warm_up(&paths);
-    let url = server.login_url();
+    php.warm_up(&paths);
 
-    *handle.state::<PhpState>().0.lock().unwrap_or_else(PoisonError::into_inner) = Some(server);
+    *handle.state::<PhpState>().0.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(php));
 
-    Ok(url)
+    Ok(app_url("/"))
+}
+
+/// The installed files against the build's list ([`ShellConfig::sealed`]), before anything of PHP is loaded. The
+/// checked files stay open, so unchangeable, until the process ends. Returns the line for `php.log`; an error is the
+/// message for the person.
+fn check_files(install_dir: &std::path::Path, list: &str, app: &str) -> Result<String, String> {
+    let damaged = |e: String| format!("{app}'s files have been changed or damaged ({e}). Reinstall {app}.");
+    let started = Instant::now();
+    let Some(manifest) = Manifest::parse(list).map_err(damaged)? else {
+        return Ok("integrity: not sealed (a dev build): the installed files were not checked".to_string());
+    };
+    let sealed = integrity::check(install_dir, &manifest).map_err(damaged)?;
+    let line = format!("integrity: {} files checked in {} ms", sealed.files(), started.elapsed().as_millis());
+    // held open until the process ends: nobody can swap a checked file under PHP
+    std::mem::forget(sealed);
+
+    Ok(line)
 }
 
 /// The loading page shows the error: at once when loaded, else when it finishes loading (`window.__startupError`).

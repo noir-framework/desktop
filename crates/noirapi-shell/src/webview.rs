@@ -7,6 +7,9 @@
 //!   right-click menu, no touchpad back/forward swipe), moved into the shell so every app has them.
 //! - CHANGES 2026-11-27: the page script writes CSSOM (`style.overscrollBehaviorX`) instead of inserting a `<style>`,
 //!   which a strict CSP refuses (an earlier app serves noirapi's `csp: default`).
+//! - CHANGES 2026-11-28: the app's pages are the custom scheme (`app_url()`, `http://app.localhost` on Windows) instead
+//!   of `http://127.0.0.1:<port>`; `target()` no longer needs the port (`the plan` E2). The loading page's "painted"
+//!   signal ([`PAINTED_PATH`]) and [`BROWSER_ARGS`], so a window goes on screen with its page already drawn.
 
 use std::path::Path;
 
@@ -23,8 +26,9 @@ impl Rgb {
     }
 }
 
-/// The app's page background, light and dark: what the window shows before the loading page paints and between it
-/// and the app's first page (a new origin, so no view transition covers that gap). Without it WebView2 paints white.
+/// The app's page background, light and dark: the loading page's background (it has none of its own) and what the
+/// window shows between it and the app's first page (a new origin, so no view transition covers that gap). Without it
+/// WebView2 paints white.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PageColors {
     pub light: Rgb,
@@ -32,7 +36,7 @@ pub struct PageColors {
 }
 
 impl Default for PageColors {
-    /// the default loading page's own (`build/templates/frontend/index.html`, `--bg`)
+    /// the colours the default loading page (`build/templates/frontend/index.html`) was drawn for
     fn default() -> Self {
         Self { light: Rgb(0xf4, 0xf8, 0xfc), dark: Rgb(0x0e, 0x16, 0x21) }
     }
@@ -43,6 +47,24 @@ impl PageColors {
     pub fn for_theme(self, theme: Option<tauri::Theme>) -> Rgb {
         if matches!(theme, Some(tauri::Theme::Dark)) { self.dark } else { self.light }
     }
+}
+
+/// WebView2's browser arguments, the same for every window of the app (they share one WebView2 environment): wry's
+/// defaults (no mini menu on selected text or in PDFs, no `SmartScreen`) plus no native-occlusion check. Chromium treats a
+/// cloaked window as covered and draws nothing in it; without the check the window shown cloaked at launch
+/// (`present`) has its page painted before it goes on screen. The cost: a covered window keeps drawing.
+pub const BROWSER_ARGS: &str =
+    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion";
+
+/// The path the loading page requests on the app's scheme once it has painted (two animation frames): the shell
+/// answers it itself and puts the window on screen.
+pub const PAINTED_PATH: &str = "/__noirapi/painted";
+
+/// Whether `url` is the loading page (Tauri's own scheme: `http://tauri.localhost/` on Windows, `tauri://localhost`
+/// elsewhere), not one of the app's pages.
+#[must_use]
+pub fn is_loading_page(url: &Url) -> bool {
+    url.scheme() == "tauri" || url.host_str() == Some("tauri.localhost")
 }
 
 /// Size of the windows that documents (a PDF behind a `target=_blank` link) open in.
@@ -79,24 +101,35 @@ fn parse_theme(text: &str) -> Option<tauri::Theme> {
 /// Where a link the page follows (or opens in a new window) belongs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
-    /// the app itself (its PHP server) or the shell's own loading page: stays in the app
+    /// the app itself (its pages on the custom scheme) or the shell's own loading page: stays in the app
     App,
     /// a web page or an e-mail address: the PC's browser or mail program
     Outside,
-    /// anything else (`file:`, `javascript:`, another port on this PC, …): refused
+    /// anything else (`file:`, `javascript:`, a server on this PC, …): refused
     Refused,
 }
 
-/// `url`'s place: the app's own server is `http://127.0.0.1:<port>` (`port` is `None` until PHP is up, when nothing
-/// of the app can be open yet); the loading page is the app's bundled frontend (`tauri://localhost`,
-/// `http://tauri.localhost` on Windows).
+/// The custom URI scheme the app's pages are served on (`noirapi-shell`'s scheme handler, PHP inside the shell).
+pub const SCHEME: &str = "app";
+/// The host the app's pages have on Windows, where WebView2 sees a custom scheme as `http://<scheme>.localhost`.
+pub const APP_HOST: &str = "app.localhost";
+
+/// The address of one of the app's pages: `http://app.localhost<path>` on Windows, `app://localhost<path>` elsewhere
+/// (WebKitGTK, for the tests and a Linux build).
 #[must_use]
-pub fn target(url: &Url, port: Option<u16>) -> Target {
+pub fn app_url(path: &str) -> String {
+    if cfg!(windows) { format!("http://{APP_HOST}{path}") } else { format!("{SCHEME}://localhost{path}") }
+}
+
+/// `url`'s place: the app's own pages (the custom scheme: `http://app.localhost`, `app://localhost`) and the loading
+/// page, the app's bundled frontend (`tauri://localhost`, `http://tauri.localhost` on Windows), stay in the app; no
+/// TCP port of this PC is ever the app.
+#[must_use]
+pub fn target(url: &Url) -> Target {
     let host = url.host_str();
     match url.scheme() {
-        "http" if host == Some("127.0.0.1") && port.is_some() && url.port() == port => Target::App,
-        "http" | "https" if host == Some("tauri.localhost") => Target::App,
-        "tauri" if host == Some("localhost") => Target::App,
+        "http" | "https" if host == Some(APP_HOST) || host == Some("tauri.localhost") => Target::App,
+        SCHEME | "tauri" if host == Some("localhost") => Target::App,
         "about" | "data" | "blob" => Target::App,
         "http" | "https" if host.is_some_and(|host| !is_this_pc(host)) => Target::Outside,
         "mailto" => Target::Outside,
@@ -166,6 +199,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_loading_page_is_told_from_the_apps_pages() {
+        assert!(is_loading_page(&"http://tauri.localhost/".parse().unwrap()));
+        assert!(is_loading_page(&"tauri://localhost/index.html".parse().unwrap()));
+        assert!(!is_loading_page(&"http://app.localhost/".parse().unwrap()));
+        assert!(!is_loading_page(&"https://example.com/".parse().unwrap()));
+    }
+
+    #[test]
     fn the_page_script_adds_nothing_a_strict_csp_refuses() {
         for refused in [
             "createElement('style')",
@@ -184,31 +225,35 @@ mod tests {
     }
 
     #[test]
-    fn the_apps_own_server_and_loading_page_stay_in_the_app() {
-        assert_eq!(target(&url("http://127.0.0.1:8123/invoices/1.pdf"), Some(8123)), Target::App);
-        assert_eq!(target(&url("http://tauri.localhost/index.html"), Some(8123)), Target::App);
-        assert_eq!(target(&url("tauri://localhost/index.html"), None), Target::App);
-        assert_eq!(target(&url("about:blank"), None), Target::App);
+    fn the_apps_own_pages_and_loading_page_stay_in_the_app() {
+        assert_eq!(target(&url("http://app.localhost/invoices/1.pdf")), Target::App);
+        assert_eq!(target(&url("app://localhost/admin/")), Target::App);
+        assert_eq!(target(&url("http://tauri.localhost/index.html")), Target::App);
+        assert_eq!(target(&url("tauri://localhost/index.html")), Target::App);
     }
 
     #[test]
-    fn another_port_or_before_php_is_up_is_refused() {
-        assert_eq!(target(&url("http://127.0.0.1:9999/"), Some(8123)), Target::Refused);
-        assert_eq!(target(&url("http://127.0.0.1:8123/"), None), Target::Refused);
-        assert_eq!(target(&url("http://localhost:8123/"), Some(8123)), Target::Refused);
-        assert_eq!(target(&url("https://127.0.0.1:8123/"), Some(8123)), Target::Refused);
-        assert_eq!(target(&url("file:///C:/Windows/notepad.exe"), Some(8123)), Target::Refused);
-        assert_eq!(target(&url("javascript:alert(1)"), Some(8123)), Target::Refused);
-        assert_eq!(target(&url("http://[::1]:8123/"), Some(8123)), Target::Refused);
-        assert_eq!(target(&url("http://127.0.0.2/"), Some(8123)), Target::Refused);
-        assert_eq!(target(&url("http://admin.localhost/"), Some(8123)), Target::Refused);
+    fn a_server_on_this_pc_is_refused() {
+        assert_eq!(target(&url("http://127.0.0.1:8123/")), Target::Refused, "the app has no port any more");
+        assert_eq!(target(&url("http://localhost:8123/")), Target::Refused);
+        assert_eq!(target(&url("http://[::1]:8123/")), Target::Refused);
+        assert_eq!(target(&url("http://127.0.0.2/")), Target::Refused);
+        assert_eq!(target(&url("http://admin.localhost/")), Target::Refused);
+        assert_eq!(target(&url("app://elsewhere/")), Target::Refused);
+    }
+
+    #[test]
+    fn app_urls_are_the_schemes() {
+        let expected = if cfg!(windows) { "http://app.localhost/admin/" } else { "app://localhost/admin/" };
+        assert_eq!(app_url("/admin/"), expected);
+        assert_eq!(target(&url(&app_url("/"))), Target::App);
     }
 
     #[test]
     fn web_pages_and_mail_go_outside() {
-        assert_eq!(target(&url("https://example.com/help"), Some(8123)), Target::Outside);
-        assert_eq!(target(&url("http://example.com/"), Some(8123)), Target::Outside);
-        assert_eq!(target(&url("mailto:office@example.com"), Some(8123)), Target::Outside);
+        assert_eq!(target(&url("https://example.com/help")), Target::Outside);
+        assert_eq!(target(&url("http://example.com/")), Target::Outside);
+        assert_eq!(target(&url("mailto:office@example.com")), Target::Outside);
     }
 
     #[test]

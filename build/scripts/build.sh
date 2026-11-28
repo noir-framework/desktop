@@ -4,13 +4,19 @@
 #   build/scripts/build.sh <app desktop dir> [--rebuild]     e.g. ../myapp/desktop, examples/hello
 #   SKIP_STAGE=1 build/scripts/build.sh <dir>                only recompile the shell (reuse app.phar, php-win)
 #   STAGE_ONLY=1 build/scripts/build.sh <dir>                only PHP for Windows and app.phar (dev-deploy.sh)
+#   UNSEALED=1 build/scripts/build.sh <dir>                  an empty integrity list: the exe does not check its files
+#                                                            (dev-deploy.sh --shell, so app.phar can be swapped)
+#   TAURI_CONFIG='{"identifier":"…test"}' build.sh <dir>     a test build with its own data folder (Tauri merges it)
 #
 #   1. images: noirapi-desktop-tauri (Rust, cargo-xwin, Tauri CLI, NSIS, the gate's tools) and
 #      noirapi-desktop-php-win (the official PHP build); --rebuild builds them again
-#   2. <dir>/build/php-win: php.exe, php8.dll and PHP_EXTENSIONS (desktop.conf), no php.ini
+#   2. <dir>/build/php-win (php\ once installed): php8ts.dll, PHP_EXTENSIONS (desktop.conf) with their DLLs, no php.ini
 #   3. <dir>/build/app.phar: the app, staged and sealed (stage-app.sh)
 #   4. <dir>/build/frontend (the loading page) and build/windows/hooks.nsh, unless the app has its own
-#   5. cross-compile the app's Tauri crate and bundle the NSIS installer -> <dir>/dist/
+#   5. <dir>/build/noirapi.dll (crates/noirapi-php: the shell's native library, next to the exe once installed; for
+#      now the SAPI, linked to php8ts.dll), then <dir>/build/integrity: the SHA-256 of app.phar, noirapi.dll and every
+#      file in php\, which the app compiles in (ShellConfig::sealed) and checks at every launch before it loads PHP
+#   6. cross-compile the app's Tauri crate and bundle the NSIS installer -> <dir>/dist/
 #
 # The app's repo and this one must be siblings (e.g. ~/src/myapp and ~/src/noirapi-desktop): the app's crate depends on
 # crates/noirapi-shell by a relative path, which the container keeps.
@@ -26,8 +32,8 @@ DESKTOP=$(cd "${1:?usage: build.sh <app desktop dir> [--rebuild]}" && pwd)
 REBUILD=${2:-}
 # shellcheck source=/dev/null
 source "$DESKTOP/desktop.conf"
-TAURI_IMAGE=noirapi-desktop-tauri:2.12.6
-PHP_IMAGE=noirapi-desktop-php-win:8.5.13
+TAURI_IMAGE=noirapi-desktop-tauri:2.12.6-embed
+PHP_IMAGE=noirapi-desktop-php-win:8.5.13-ts
 STAGE_IMAGE=noirapi-desktop-stage:8.5
 TARGET=x86_64-pc-windows-msvc
 HOST_IDS=(-e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)")
@@ -48,6 +54,8 @@ if [ -z "${SKIP_STAGE:-}" ]; then
     rm -rf "$DESKTOP/build/php-win"
     mkdir -p "$DESKTOP/build/php-win"
     docker run --rm "${LIMITS[@]}" "${HOST_IDS[@]}" -e EXTENSIONS="${PHP_EXTENSIONS:-}" -v "$DESKTOP/build/php-win:/out" "$PHP_IMAGE"
+    # an older build's layout (php8ts.dll next to the exe): gone, the exe imports nothing of PHP now
+    rm -f "$DESKTOP/build/php8ts.dll"
 
     # staging runs the app's PHP, Composer and PRE_STAGE (npm), so it runs in a capped container too: as the host user,
     # with the repos at their host paths (the parent read-only, for path repositories; the app and its desktop dir
@@ -102,6 +110,10 @@ case "$DESKTOP" in
         LOCK_REL="$APP_REL/src-tauri/Cargo.lock"
         COPY+=("$APP_REL/src-tauri" "$APP_REL/build/frontend" "$APP_REL/build/windows" "$APP_REL/build/build-id"
             "$APP_REL/build/php-win" "$APP_REL/build/app.phar")
+        # the shell workspace builds noirapi.dll, and cargo loads every member's manifest: the examples' crates
+        for member in "$SHELL_REPO"/examples/*/src-tauri; do
+            COPY+=("${member#"$PARENT"/}")
+        done
         ;;
 esac
 
@@ -111,7 +123,7 @@ mkdir -p "$DESKTOP/dist"
 # download of cargo-xwin and the target dir stay in named volumes between builds
 docker run --rm "${LIMITS[@]}" "${HOST_IDS[@]}" \
     -e TARGET="$TARGET" -e SHELL_REL="$SHELL_REL" -e APP_REL="$APP_REL" -e LOCK_REL="$LOCK_REL" -e BIN_NAME="$BIN_NAME" \
-    -e COPY="${COPY[*]}" \
+    -e COPY="${COPY[*]}" -e UNSEALED="${UNSEALED:-}" ${TAURI_CONFIG:+-e TAURI_CONFIG="$TAURI_CONFIG"} \
     -v "$PARENT:/src:ro" \
     -v "$DESKTOP/dist:/out" \
     -v noirapi-desktop-cargo-registry:/usr/local/cargo/registry \
@@ -122,6 +134,21 @@ docker run --rm "${LIMITS[@]}" "${HOST_IDS[@]}" \
         cd /src
         # $COPY: paths without spaces, split on purpose
         tar -cf - --exclude=target --exclude=gen --exclude=dist --exclude="build/app" $COPY | tar -xf - -C /work
+
+        # noirapi.dll: built with the shell workspace (its lock); installed next to the exe (bundle.resources)
+        (cd "/work/$SHELL_REL" && cargo xwin build --release --locked --target "$TARGET" -p noirapi-php)
+        cp "/target/$TARGET/release/noirapi.dll" "/work/$APP_REL/build/noirapi.dll"
+        rm -f "/work/$APP_REL/build/php-win/noirapi.dll" # where builds of the morning put it
+        # the list the exe checks at launch, with the paths as installed (php-win is php\)
+        cd "/work/$APP_REL/build"
+        if [ -n "$UNSEALED" ]; then
+            echo "== UNSEALED: the exe will not check its files"
+            : > integrity
+        else
+            { sha256sum app.phar noirapi.dll; find php-win -type f | LC_ALL=C sort | xargs sha256sum | sed "s#  php-win/#  php/#"; } > integrity
+            echo "== integrity: $(wc -l < integrity) files"
+        fi
+
         cd "/work/$APP_REL/src-tauri"
         # the target volume is shared by every app: drop the bundles of earlier builds, so /out gets only this one
         rm -rf "/target/$TARGET/release/bundle"
@@ -130,6 +157,8 @@ docker run --rm "${LIMITS[@]}" "${HOST_IDS[@]}" \
         cp /target/$TARGET/release/bundle/nsis/*.exe /out/
         # the bare exe, for a quick run without installing
         cp "/target/$TARGET/release/$BIN_NAME.exe" /out/unpacked/
+        # back to <dir>/build (below): php\ as the installer has it, and the list the exe was built with
+        cp "/work/$APP_REL/build/noirapi.dll" "/work/$APP_REL/build/integrity" /out/unpacked/
         cp "/work/$LOCK_REL" /out/Cargo.lock
         chown -R "$HOST_UID:$HOST_GID" /out'
 
@@ -138,6 +167,9 @@ if ! cmp -s "$DESKTOP/dist/Cargo.lock" "$PARENT/$LOCK_REL"; then
     cp "$DESKTOP/dist/Cargo.lock" "$PARENT/$LOCK_REL"
 fi
 rm -f "$DESKTOP/dist/Cargo.lock"
+cp "$DESKTOP/dist/unpacked/noirapi.dll" "$DESKTOP/build/noirapi.dll"
+rm -f "$DESKTOP/build/php-win/noirapi.dll"
+mv "$DESKTOP/dist/unpacked/integrity" "$DESKTOP/build/integrity"
 
 echo "== done"
 ls -la "$DESKTOP/dist"

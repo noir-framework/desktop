@@ -1995,6 +1995,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
+name = "noirapi-php"
+version = "0.1.0"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "noirapi-shell"
 version = "0.1.0"
 dependencies = [
@@ -2009,7 +2016,8 @@ name = "noirapi-shell-php"
 version = "0.1.0"
 dependencies = [
  "getrandom 0.3.4",
- "win32job",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -4156,16 +4164,6 @@ dependencies = [
  "thiserror 2.0.21",
  "windows",
  "windows-core",
-]
-
-[[package]]
-name = "win32job"
-version = "2.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "21b25acac91041257d64f5625690b626133e0ca9e4e17814552b5803b1a82f7c"
-dependencies = [
- "thiserror 1.0.69",
- "windows",
 ]
 
 [[package]]

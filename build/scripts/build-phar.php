@@ -4,11 +4,8 @@
  * Packs a staged app (<app>/desktop/build/app, from stage-app.sh) into one archive, <app>/desktop/build/app.phar:
  * app/, vendor/, sql/, htdocs/ (index.php, the shared router, the app's static files) and prebuilt/ (noirapi
  * prebuild: config, routes, ACL, translations, compiled templates), whichever of them the app has. The installer
- * ships it next to php\, and the shell starts
- *
- *     php.exe -n -d … -S 127.0.0.1:<port> -t <install dir> <install dir>\app.phar
- *
- * PHP's built-in server runs the archive as its router script (the stub below): no loose PHP, CSS or config file.
+ * ships it next to php\, and the shell runs it (the stub below) for every request with PHP inside its own process
+ * (the plan E1): no loose PHP, CSS or config file.
  *
  *     php -d phar.readonly=0 build/scripts/build-phar.php <app>/desktop/build/app <app>/desktop/build/app.phar
  *
@@ -44,7 +41,7 @@ if (is_file($pharFile)) {
 $phar = new Phar($pharFile);
 $phar->startBuffering();
 $phar->buildFromDirectory($app, '#^' . preg_quote($app, '#') . '/(app|vendor|sql|htdocs|prebuilt)/#');
-// php -S runs the archive as its router. It is opened by its full path, never by an alias, so every file has one
+// The shell runs the archive for every request. It is opened by its full path, never by an alias, so every file has one
 // name (OPcache keys, require_once); htdocs/index.php takes the code root from its own directory.
 $phar->setStub(<<<'PHP'
     <?php

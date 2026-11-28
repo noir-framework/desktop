@@ -1,15 +1,16 @@
 #!/bin/sh
-# Copies php.exe, php8.dll and the extensions in $EXTENSIONS (with the DLLs each one loads) from the official build
-# (/opt/php-full) to /out, then hands the files to HOST_UID:HOST_GID. See php.Dockerfile.
+# Copies php8ts.dll (php\ once installed, next to noirapi.dll) and the extensions in $EXTENSIONS (with the DLLs each
+# one loads) from the official build (/opt/php-full) to /out, then hands the files to HOST_UID:HOST_GID. See
+# php.Dockerfile.
 set -eu
 
 FULL=/opt/php-full
 OUT=/out
 mkdir -p "$OUT/ext"
-cp "$FULL/php.exe" "$FULL/php8.dll" "$FULL/license.txt" "$OUT/"
+cp "$FULL/php8ts.dll" "$FULL/license.txt" "$OUT/"
 
-# the DLLs next to php.exe that an extension needs, with theirs (8.5.13 NTS x64, read with `objdump -p` on
-# 2026-11-27); mbstring, gd, fileinfo, zip, exif, xsl, pdo_mysql need none. Check again on a PHP bump.
+# the DLLs next to php8ts.dll that an extension needs, with theirs (8.5.13 x64, read with `objdump -p` on
+# 2026-11-27 for NTS, the same for TS on 2026-11-28); mbstring, gd, fileinfo, zip, exif, xsl, pdo_mysql need none. Check again on a PHP bump.
 libs_of() {
     case "$1" in
         pdo_sqlite | sqlite3) echo libsqlite3.dll ;;
@@ -33,4 +34,4 @@ for e in ${EXTENSIONS:-}; do
 done
 
 chown -R "${HOST_UID:-0}:${HOST_GID:-0}" "$OUT"
-echo "php-pick: php.exe + [${EXTENSIONS:-}] -> $OUT"
+echo "php-pick: php8ts.dll + [${EXTENSIONS:-}] -> $OUT"

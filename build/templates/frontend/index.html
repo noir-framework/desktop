@@ -2,19 +2,25 @@
 <html lang="en">
 <head>
     <!-- The loading page of a noirapi desktop app (build/scripts/build.sh fills in the name). An app with its own
-         desktop/frontend/index.html uses that instead; it must keep window.showError(message, logPath). -->
+         desktop/frontend/index.html uses that instead; it must keep window.showError(message, logPath) and the
+         "painted" request at the end (without it the window appears only after ShellConfig's REVEAL_TIMEOUT).
+         No background of its own: the window's page colour (ShellConfig::page_colors) shows through, the colour the
+         shell paints before this page and between it and the app's first page. The window is shown only once this
+         page has loaded, so the spinner is the first thing on screen. No color-scheme either: with it Chromium would
+         paint its own dark canvas instead of the page colour. -->
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{{APP_NAME}}</title>
     <style>
-        :root { color-scheme: light dark; --bg: #f4f8fc; --fg: #14202e; --muted: #5b6b7c; --accent: #0b6bcb; --sun: #f59e0b; --err: #b42318; }
-        @media (prefers-color-scheme: dark) { :root { --bg: #0e1621; --fg: #e6edf5; --muted: #93a4b7; --accent: #4da3ff; --sun: #fbbf24; --err: #ff8a80; } }
-        html, body { height: 100%; margin: 0; }
-        body { display: grid; place-items: center; background: var(--bg); color: var(--fg); font: 15px/1.5 "Segoe UI", system-ui, sans-serif; }
+        :root { --fg: #14202e; --muted: #5b6b7c; --accent: #0b6bcb; --track: rgba(11, 107, 203, .15); --err: #b42318; }
+        @media (prefers-color-scheme: dark) { :root { --fg: #e6edf5; --muted: #93a4b7; --accent: #4da3ff; --track: rgba(77, 163, 255, .18); --err: #ff8a80; } }
+        html, body { height: 100%; margin: 0; background: transparent; }
+        body { display: grid; place-items: center; color: var(--fg); font: 15px/1.5 "Segoe UI", system-ui, sans-serif; }
         main { text-align: center; max-width: 34rem; padding: 2rem; }
         .sigil { font-size: 2rem; font-weight: 600; color: var(--accent); line-height: 1.2; }
-        .scan { height: 2px; width: 12rem; margin: 1.25rem auto; background: linear-gradient(90deg, transparent, var(--sun), transparent); background-size: 50% 100%; background-repeat: no-repeat; animation: scan 1.4s ease-in-out infinite; }
-        @keyframes scan { from { background-position: -100% 0; } to { background-position: 200% 0; } }
+        .spinner { width: 2.5rem; height: 2.5rem; margin: 1.5rem auto 1rem; border: 3px solid var(--track); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
+        @keyframes spin { to { transform: rotate(360deg); } }
+        @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.4s; } }
         .muted { color: var(--muted); }
         #error { display: none; text-align: left; }
         #error h1 { color: var(--err); font-size: 1.1rem; }
@@ -27,7 +33,7 @@
 <main>
     <div id="loading">
         <div class="sigil" aria-hidden="true">{{APP_NAME}}</div>
-        <div class="scan" aria-hidden="true"></div>
+        <div class="spinner" role="progressbar" aria-label="Starting"></div>
         <p class="muted">Starting…</p>
     </div>
     <div id="error" role="alert">
@@ -37,7 +43,7 @@
     </div>
 </main>
 <script>
-    // called by the desktop shell (window.eval) when the PHP server does not come up
+    // called by the desktop shell (window.eval) when the app cannot start (its files are damaged, PHP does not start)
     window.showError = (message, logPath) => {
         document.getElementById('error-text').textContent = message;
         document.getElementById('error-log').textContent = logPath;
@@ -46,6 +52,13 @@
     if (Array.isArray(window.__startupError)) {
         window.showError(...window.__startupError);
     }
+    // the window is not on screen yet: once this page has painted, the shell shows it, so the spinner is the first
+    // thing seen (noirapi-shell webview::PAINTED_PATH, answered by the shell, not PHP). Two frames say the first frame
+    // was drawn; the 100 ms after them are for it to reach the screen (measured on Windows 2026-11-28: without them
+    // WebView2's blank surface showed for ~100 ms in 1 start of 3)
+    requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(() => {
+        fetch('http://app.localhost/__noirapi/painted', { mode: 'no-cors', cache: 'no-store' }).catch(() => {});
+    }, 100)));
 </script>
 </body>
 </html>

@@ -6,15 +6,19 @@
 ; this app is already installed (its exe, MAINBINARYNAME, is there): a folder chosen for a first install may hold
 ; someone else's php\. The app's data is elsewhere (%LOCALAPPDATA%\<identifier>) and is never touched.
 ;
+; php8ts.dll next to the exe (builds of 2026-11-28 morning) is removed too: the shell refuses a DLL in the install
+; folder that is not part of its build (noirapi.dll, the shell's own, is; the installer replaces it).
+;
 ; Adapted from an earlier app's desktop/src-tauri/windows/hooks.nsh (2026-11-27), without its app\ and web\ folders
 ; (layouts of its own older versions).
 
 !macro NOIRAPI_REMOVE_OLD_FILES
   ${If} $INSTDIR != ""
   ${AndIf} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
-    ; Tauri runs this hook before its own check: ask to close a running app first (its php.exe holds the DLLs)
+    ; Tauri runs this hook before its own check: ask to close a running app first (it holds noirapi.dll and php\)
     !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
     RMDir /r "$INSTDIR\php"
+    Delete "$INSTDIR\php8ts.dll"
   ${EndIf}
 !macroend
 

@@ -1,29 +1,24 @@
 <?php
 
 /*
- * The shared router of a noirapi desktop app, for PHP's built-in server. build/scripts/stage-app.sh copies it to the
- * staged app's htdocs/router.php; the app.phar stub requires it:
+ * The shared router of a noirapi desktop app. build/scripts/stage-app.sh copies it to the staged app's
+ * htdocs/router.php; the app.phar stub requires it, and the shell runs the archive for every request with PHP inside
+ * its own process (the plan E1; PHP_SAPI 'noirapi-shell'). There is no port and no gate: the window reaches PHP through
+ * the shell's custom scheme only.
  *
- *     php.exe -n -d … -S 127.0.0.1:<port> -t <install dir> <install dir>\app.phar
- *
- * 1. The gate. The shell starts PHP with NOIRAPI_DESKTOP_TOKEN and opens its window on /__desktop/login?token=…;
- *    that request turns the token into a cookie, and every other request without the cookie gets 403. Other
- *    programs on the PC can reach the port, not the app. Without the env variable (tests of the router, a dev run)
- *    there is no gate.
- * 2. Static files from the archive, with cache headers (php -S sends none, and serves one request at a time on
- *    Windows, so every page re-fetched its CSS and fonts one by one). URLs with ?v= never change: a year. The rest:
- *    a week, revalidated with Last-Modified. Files in a phar have no time (filemtime() is 0): the prebuild's stands in.
- * 3. The app's own rules, from htdocs/router.app.php when the app has one (returns an array):
+ * 1. Static files from the archive, with cache headers (PHP sends none by itself, so every page would re-fetch its
+ *    CSS and fonts). URLs with ?v= never change: a year. The rest: a week, revalidated with Last-Modified. Files in a
+ *    phar have no time (filemtime() is 0): the prebuild's stands in.
+ * 2. The app's own rules, from htdocs/router.app.php when the app has one (returns an array):
  *        'spa' => ['/admin/' => 'admin/index.html']   a path prefix whose unknown paths get that file (an SPA's
  *                                                     history fallback, as nginx's try_files does on hosted)
- * 4. Everything else goes to index.php, the app. Nothing returns false, so php -S never serves a file from its
- *    docroot (the install dir) by itself.
+ * 3. Everything else goes to index.php, the app. The shell logs every request (logs\php.log).
+ *
+ * History: CHANGES 2026-11-28 (the plan E8): the php -S gate (NOIRAPI_DESKTOP_TOKEN, cookie noirapi_desktop) and the
+ * php -S log line are gone with php -S.
  */
 
 declare(strict_types=1);
-
-const GATE_COOKIE = 'noirapi_desktop';
-const GATE_LOGIN = '/__desktop/login';
 
 const STATIC_TYPES = [
     'css'   => 'text/css; charset=UTF-8',
@@ -46,37 +41,6 @@ const STATIC_TYPES = [
 
 $path = parse_url((string) ($_SERVER['REQUEST_URI'] ?? '/'), PHP_URL_PATH);
 $path = is_string($path) ? rawurldecode($path) : '/';
-
-// 1. the gate
-$token = getenv('NOIRAPI_DESKTOP_TOKEN');
-if (is_string($token) && $token !== '') {
-    if ($path === GATE_LOGIN) {
-        $given = $_GET['token'] ?? null;
-        if (is_string($given) && hash_equals($token, $given)) {
-            // our own token from the env (equal to the request's, which hash_equals() checked)
-            setcookie(GATE_COOKIE, $token, ['path' => '/', 'httponly' => true, 'samesite' => 'Strict']);
-            header('Location: /', true, 302);
-
-            return true;
-        }
-
-        return forbidden();
-    }
-
-    $cookie = $_COOKIE[GATE_COOKIE] ?? null;
-    if (! is_string($cookie) || ! hash_equals($token, $cookie)) {
-        return forbidden();
-    }
-}
-
-function forbidden(): bool
-{
-    http_response_code(403);
-    header('Content-Type: text/plain; charset=utf-8');
-    echo 'Forbidden';
-
-    return true;
-}
 
 /** The time of the prebuild (prebuilt/manifest.php), for files whose own time is unknown. */
 function built(): int
@@ -111,12 +75,12 @@ function serve(string $file): bool
     return true;
 }
 
-// 2. static files; no .. and no PHP: index.php is the only script that runs
+// 1. static files; no .. and no PHP: index.php is the only script that runs
 if (! str_contains($path, '..') && serve(__DIR__ . $path)) {
     return true;
 }
 
-// 3. the app's rules
+// 2. the app's rules
 $rules = is_file(__DIR__ . '/router.app.php') ? include __DIR__ . '/router.app.php' : [];
 foreach ((is_array($rules) ? $rules['spa'] ?? [] : []) as $prefix => $shell) {
     if (is_string($prefix) && is_string($shell) && str_starts_with($path, $prefix) && serve(__DIR__ . '/' . $shell)) {
@@ -124,21 +88,7 @@ foreach ((is_array($rules) ? $rules['spa'] ?? [] : []) as $prefix => $shell) {
     }
 }
 
-// one line per app request in php-server.log: status, method, path, wall time, peak memory
-$started = microtime(true);
-register_shutdown_function(static function () use ($started): void {
-    file_put_contents('php://stderr', sprintf(
-        "[%s] %d %s %s %.1f ms, peak %.1f MB\n",
-        date('H:i:s'),
-        http_response_code() ?: 200,
-        (string) ($_SERVER['REQUEST_METHOD'] ?? '-'),
-        (string) ($_SERVER['REQUEST_URI'] ?? '-'),
-        (microtime(true) - $started) * 1000,
-        memory_get_peak_usage() / 1048576,
-    ));
-});
-
-// 4. the app; noirapi's Kernel serves only when it is index.php that runs
+// 3. the app; noirapi's Kernel serves only when it is index.php that runs
 $_SERVER['SCRIPT_NAME'] = '/index.php';
 $_SERVER['PHP_SELF'] = '/index.php';
 
