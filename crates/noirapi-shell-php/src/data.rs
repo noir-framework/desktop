@@ -348,8 +348,13 @@ mod tests {
             let mode = fs::metadata(dir.data().join("secret.key")).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600, "readable by this user only");
         }
-        // outside Windows it is stored plain (on Windows: dpapi:<hex>, checked on Windows)
-        assert_eq!(fs::read_to_string(dir.data().join("secret.key")).unwrap(), secret);
+        // stored plain outside Windows; on Windows encrypted for this user (dpapi:<hex>), never the key itself
+        let stored = fs::read_to_string(dir.data().join("secret.key")).unwrap();
+        if cfg!(windows) {
+            assert!(stored.starts_with("dpapi:") && !stored.contains(&secret), "{stored}");
+        } else {
+            assert_eq!(stored, secret);
+        }
 
         let set_aside = || {
             let mut kept: Vec<String> = fs::read_dir(dir.data())

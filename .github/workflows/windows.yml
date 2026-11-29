@@ -1,0 +1,216 @@
+# The shell on Windows, on GitHub's standard hosted runners (free while this repo is public; larger runners are billed:
+# don't use them). The logs and artifacts are public, and runs from forks get no secrets.
+#
+#   1. stage (Linux): examples/hello's app.phar (stage-app.sh) and its PHP for Windows from php.net's thread-safe build
+#      with the same image and picker as build.sh (build/docker/php.Dockerfile, php-pick.sh), plus the CA bundle
+#   2. windows: the bridge (noirapi.dll) against php.net's devel pack; the embedded-PHP tests, on Windows itself
+#      (the gate runs them on Linux, and only compiles for Windows); then examples/hello built natively and started
+#      with DevTools open: its self-test (examples/hello/app/htdocs/selftest.php), and files from disk put in the
+#      page as a person picking them would (DOM.setFileInputFiles), uploaded by fetch, XHR and a plain form, each
+#      checked by SHA-256 in the page against PHP's of the saved upload
+#
+# Not here: the NSIS installer and the integrity seal (build.sh builds those in Docker); the window runs unsealed.
+name: Windows
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST_VERSION: 1.99.1 # as build/docker/tauri.Dockerfile
+  TAURI_CLI_VERSION: 2.12.6
+  PHP_VERSION: 8.5.13 # as build/docker/php.Dockerfile and tauri.Dockerfile
+  PHP_DEVEL_SHA256: 771a2834aaa0ba1fd1385c7bc6df3c2873a294c0838e99a553f43208769ea744
+  # the extensions the self-test uses, with the DLLs php-pick.sh adds for them
+  EXTENSIONS: openssl curl pdo_sqlite sqlite3 mbstring fileinfo sodium zip gd intl
+  CARGO_TERM_COLOR: always
+
+jobs:
+  stage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: PHP for Windows (php.Dockerfile, php-pick.sh)
+        run: |
+          docker build -q -t php-win -f build/docker/php.Dockerfile build/docker
+          mkdir -p examples/hello/build/php-win
+          docker run --rm -e EXTENSIONS="$EXTENSIONS" -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
+            -v "$PWD/examples/hello/build/php-win:/out" php-win
+          (cd build/ca && sha256sum -c --quiet cacert.pem.sha256)
+          cp build/ca/cacert.pem examples/hello/build/php-win/
+          ls -la examples/hello/build/php-win examples/hello/build/php-win/ext
+
+      - name: app.phar (stage-app.sh)
+        run: |
+          docker run --rm -e PHP_BIN=php -v "$PWD:/src" -w /src php:8.5-cli-bookworm bash -c \
+            "apt-get update -qq && apt-get install -y -qq rsync > /dev/null && build/scripts/stage-app.sh examples/hello \
+             && chown -R $(id -u):$(id -g) examples/hello/build"
+          ls -la examples/hello/build
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: hello-windows-staged
+          path: |
+            examples/hello/build/app.phar
+            examples/hello/build/build-id
+            examples/hello/build/php-win/
+
+  windows:
+    needs: stage
+    # pinned, not windows-latest: an image change should be a commit here
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: hello-windows-staged
+          path: examples/hello/build
+
+      - name: PHP devel pack (headers, php8ts.lib)
+        run: |
+          $zip = "php-devel-pack-$env:PHP_VERSION-Win32-vs17-x64.zip"
+          $out = "$env:RUNNER_TEMP\devel.zip"
+          try { Invoke-WebRequest "https://downloads.php.net/~windows/releases/$zip" -OutFile $out }
+          catch { Invoke-WebRequest "https://downloads.php.net/~windows/releases/archives/$zip" -OutFile $out }
+          if ((Get-FileHash $out -Algorithm SHA256).Hash -ne $env:PHP_DEVEL_SHA256) { throw "devel pack: wrong SHA-256" }
+          Expand-Archive $out "$env:RUNNER_TEMP\devel"
+          "PHP_DEVEL_DIR=$env:RUNNER_TEMP\devel\php-$env:PHP_VERSION-devel-vs17-x64" >> $env:GITHUB_ENV
+          # php8ts.dll for the tests: the bridge imports it, and Windows finds it on PATH
+          "$env:GITHUB_WORKSPACE\examples\hello\build\php-win" >> $env:GITHUB_PATH
+
+      - name: Rust
+        run: |
+          rustup toolchain install $env:RUST_VERSION --profile minimal
+          rustup default $env:RUST_VERSION
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Bridge and the embedded-PHP tests (on Windows)
+        run: |
+          cargo build -p noirapi-php --locked
+          cargo test -p noirapi-shell-php --locked --no-run
+          # 20 times: a race shows only now and then. One crashed ~1 run in 15 (0xC0000005: OPcache's file cache
+          # building its handler table on two threads at once; sapi.c builds it at startup now)
+          $failed = 0
+          foreach ($round in 1..20) {
+            "== round $round"
+            cargo test -p noirapi-shell-php --locked --test embed 2>&1 | Select-String -Pattern 'test result|FAILED|panicked|error|exit code'
+            if ($LASTEXITCODE -ne 0) { $failed++ }
+          }
+          if ($failed -gt 0) {
+            "== $failed of 20 rounds failed: one test at a time, to see which one ends the process"
+            cargo test -p noirapi-shell-php --locked --test embed -- --test-threads=1 --nocapture 2>&1 |
+              Select-String -Pattern '^test |test result|exit code|panicked'
+          }
+          cargo test -p noirapi-shell-php --locked --lib
+          if ($failed -gt 0) { throw "the embedded-PHP tests failed in $failed of 20 rounds" }
+
+      - name: Build examples/hello (native, unsealed)
+        if: ${{ !cancelled() }}
+        run: |
+          $build = 'examples/hello/build'
+          cargo build --release -p noirapi-php --locked
+          Copy-Item target/release/noirapi.dll $build/
+          New-Item -ItemType Directory -Force $build/frontend | Out-Null
+          (Get-Content build/templates/frontend/index.html -Raw).Replace('{{APP_NAME}}', 'Noirapi Hello') |
+            Set-Content $build/frontend/index.html -NoNewline
+          Set-Content $build/integrity '' -NoNewline
+          Push-Location examples/hello/src-tauri
+          npx --yes "@tauri-apps/cli@$env:TAURI_CLI_VERSION" icon ../assets/icon-source.png -o icons | Out-Null
+          Pop-Location
+          # a debug build: only debug builds open DevTools (NOIRAPI_DEVTOOLS_PORT), which the window test drives
+          cargo build -p hello --locked
+          Get-ChildItem target/debug -Name | Select-String -Pattern '^(hello\.exe|noirapi\.dll|app\.phar|php)$'
+
+      - uses: actions/setup-node@v5
+        if: ${{ !cancelled() }}
+        with:
+          node-version: 24
+
+      - name: Self-test in the window, and files from disk (DOM.setFileInputFiles)
+        if: ${{ !cancelled() }}
+        run: |
+          $base = "$env:LOCALAPPDATA\org.noirapi.hello"
+          $log = "$base\selftest.log"
+          Remove-Item -Recurse -Force $base -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force smoke, "$env:RUNNER_TEMP\files" | Out-Null
+          # files from disk: 3 MB of noise after a PDF header, and every byte value under a name with spaces and Cyrillic
+          $random = [byte[]]::new(3MB); [System.Random]::new(20261129).NextBytes($random)
+          $pdf = "$env:RUNNER_TEMP\files\statement 10-2026.pdf"
+          [IO.File]::WriteAllBytes($pdf, [Text.Encoding]::ASCII.GetBytes("%PDF-1.7`n") + $random)
+          $bytes = "$env:RUNNER_TEMP\files\отчёт all bytes.bin"
+          [IO.File]::WriteAllBytes($bytes, [byte[]](0..255) * 64)
+          Get-FileHash $pdf, $bytes -Algorithm SHA256 | Format-Table Hash, Path -AutoSize | Out-String -Width 300
+
+          $env:NOIRAPI_SELFTEST = '1'
+          $webview = { Get-CimInstance Win32_Process -Filter "name='msedgewebview2.exe'" |
+            Where-Object { $_.CommandLine -notmatch '--type=' } | ForEach-Object { "browser: $($_.CommandLine)" } }
+          # WebView2's first start on a fresh machine stayed on the loading page (twice); a second start works
+          $plain = Start-Process target/debug/hello.exe -PassThru
+          Start-Sleep 25
+          '== first start (25 s)'
+          & $webview
+          if (Test-Path "$base\logs\php.log") { Get-Content "$base\logs\php.log" }
+          if (Test-Path $log) { Get-Content $log }
+          Stop-Process -Id $plain.Id -Force -ErrorAction SilentlyContinue
+          Get-Process msedgewebview2 -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          Start-Sleep 3
+          Remove-Item -Recurse -Force $base -ErrorAction SilentlyContinue
+          $env:NOIRAPI_DEVTOOLS_PORT = '9333'
+          $app = Start-Process target/debug/hello.exe -PassThru
+          $done = $false
+          foreach ($i in 1..120) {
+            if ((Test-Path $log) -and (Select-String -Path $log -Pattern '^DONE 1' -Quiet)) { $done = $true; break }
+            if ($app.HasExited) { "FAIL phase 1: the app ended by itself (exit code $($app.ExitCode))" | Add-Content $log; break }
+            Start-Sleep 1
+          }
+          if ($done) {
+            node .github/scripts/cdp-picked-files.mjs 9333 $pdf $bytes -- $pdf
+            foreach ($i in 1..30) {
+              if (Select-String -Path $log -Pattern 'a plain form' -Quiet) { break }
+              Start-Sleep 1
+            }
+            if (-not (Select-String -Path $log -Pattern 'a plain form' -Quiet)) {
+              'FAIL upload of a file from disk: a plain form (no result)' | Add-Content $log
+            }
+          }
+          if (-not $done) {
+            '== with DevTools'
+            & $webview
+            netstat -ano | Select-String ':9333'
+            node .github/scripts/cdp-picked-files.mjs 9333 --inspect
+          }
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $shot = [System.Drawing.Bitmap]::new($screen.Width, $screen.Height)
+          [System.Drawing.Graphics]::FromImage($shot).CopyFromScreen($screen.Location, [System.Drawing.Point]::Empty, $screen.Size)
+          $shot.Save("$PWD\smoke\selftest-windows.png")
+          if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
+          Copy-Item $log, "$base\logs\php.log" smoke/ -ErrorAction SilentlyContinue
+          if (Test-Path $log) { Get-Content $log } else { '(no selftest.log: the self-test page never ran)' }
+          if (-not $done) { throw 'the self-test did not finish' }
+          if (Select-String -Path $log -Pattern '^FAIL' -Quiet) { throw 'the self-test has failures' }
+
+      - name: Upload the run's log and screenshot
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: hello-windows
+          path: smoke/
+          if-no-files-found: ignore

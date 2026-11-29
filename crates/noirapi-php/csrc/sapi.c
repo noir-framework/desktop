@@ -31,6 +31,7 @@
 #include <php_variables.h>
 #include <php_ini_builder.h>
 #include <zend_signal.h>
+#include <zend_vm.h>
 
 #ifdef PHP_WIN32
 # include <fcntl.h>
@@ -264,6 +265,26 @@ int nsp_is_zts(void)
 }
 
 /*
+ * OPcache's file cache stores a compiled script's opcode handlers as numbers, through a table PHP builds the first time
+ * one is needed, without a lock (zend_serialize_opcode_handler, PHP 8.5.13: it sets the table's pointer before it fills
+ * the table). Two request threads compiling their first scripts at once could find it half built and crash
+ * (0xC0000005 in zend_serialize_opcode_handler, seen on Windows CI, 2026-11-29; the same code runs on every ZTS build).
+ * So it is built here, once, on the thread that starts PHP, before any request thread runs: a NOP's handler, turned
+ * into its number.
+ */
+static void build_handler_table(void)
+{
+    zend_op op;
+    memset(&op, 0, sizeof(op));
+    op.opcode = ZEND_NOP;
+    op.op1_type = IS_UNUSED;
+    op.op2_type = IS_UNUSED;
+    op.result_type = IS_UNUSED;
+    zend_vm_set_opcode_handler(&op);
+    zend_serialize_opcode_handler(&op);
+}
+
+/*
  * Starts PHP on the calling thread, which may then run requests itself. settings: "key=value" strings, as php -S got
  * them after -d. environment: what getenv() answers before the process environment (copied). threads: how many
  * threads will run requests. Returns 0, or a negative number for the step that failed.
@@ -323,6 +344,7 @@ int nsp_startup(const char *const *settings, size_t settings_len, const nsp_pair
     if (nsp_module.startup(&nsp_module) == FAILURE) {
         return -3;
     }
+    build_handler_table();
 
     return 0;
 }

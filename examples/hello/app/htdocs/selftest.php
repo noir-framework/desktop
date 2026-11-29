@@ -10,6 +10,10 @@
  *   SQLite; the extensions at work (when the build has them); a web page, which must open outside; an attachment,
  *   which the webview must save to ~/Downloads (CI checks the file)
  * - phase 2, after a restart: the remember-me cookie, localStorage and the SQLite rows must still be there
+ * - files from disk (the test driver puts them in #picked and #form-file, e.g. DevTools' DOM.setFileInputFiles, then
+ *   calls selftestPicked()): sent by fetch, by XHR and by a plain form, each checked by SHA-256 in the page against
+ *   PHP's of the saved upload. A picked file is not built in memory, and that matters: WebView2 lost the bytes of
+ *   picked files (Windows, the shell's UPLOAD_SCRIPT) while in-memory ones arrived whole.
  *
  * Each phase ends with "DONE <phase>".
  */
@@ -29,18 +33,6 @@ function answer(array $body): never
     header('Content-Type: application/json');
     echo json_encode($body, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
     exit;
-}
-
-/** FNV-1a, 32 bits: the page computes the same over what it uploads. */
-function fnv(string $bytes): int
-{
-    $hash = 0x811c9dc5;
-    $length = strlen($bytes);
-    for ($i = 0; $i < $length; $i++) {
-        $hash = (($hash ^ ord($bytes[$i])) * 0x01000193) & 0xffffffff;
-    }
-
-    return $hash;
 }
 
 /** @return array<string, array{bool, string}> what each extension of this build does, when it has it */
@@ -156,15 +148,48 @@ switch ($path) {
     case '/selftest/upload':
         $file = $_FILES['file'] ?? [];
         $tmp = (string) ($file['tmp_name'] ?? '');
-        $bytes = is_uploaded_file($tmp) ? (string) file_get_contents($tmp) : '';
+        $sha256 = is_uploaded_file($tmp) ? hash_file('sha256', $tmp) : '';
         answer([
             'ok'     => ($file['error'] ?? -1) === UPLOAD_ERR_OK && ($file['name'] ?? '') === 'report.pdf'
-                && strlen($bytes) === (int) ($_POST['size'] ?? -1) && fnv($bytes) === (int) ($_POST['fnv'] ?? -1)
+                && (int) ($file['size'] ?? -1) === (int) ($_POST['size'] ?? -2)
+                && $sha256 === ($_POST['sha256'] ?? '')
                 && str_starts_with((string) realpath($tmp), (string) realpath("$base/temp")),
-            'size'   => strlen($bytes),
+            'size'   => $file['size'] ?? null,
+            'sha256' => $sha256,
             'error'  => $file['error'] ?? null,
             'in_temp' => str_starts_with((string) realpath($tmp), (string) realpath("$base/temp")),
         ]);
+
+    case '/selftest/picked':
+        $files = [];
+        foreach ($_FILES['f'] ?? [] as $key => $values) {
+            foreach ((array) $values as $i => $value) {
+                $files[$i][$key] = $value;
+            }
+        }
+        answer(array_map(static fn (array $f) => [
+            'name'   => $f['name'],
+            'size'   => $f['size'],
+            'error'  => $f['error'],
+            'sha256' => is_uploaded_file($f['tmp_name']) ? hash_file('sha256', $f['tmp_name']) : null,
+        ], array_values($files)));
+
+    case '/selftest/picked-form':
+        // a plain form, sent by the browser itself: the result goes to the log here
+        $file = $_FILES['f'] ?? [];
+        $tmp = (string) ($file['tmp_name'] ?? '');
+        $sha256 = is_uploaded_file($tmp) ? hash_file('sha256', $tmp) : '';
+        $ok = ($file['error'] ?? -1) === UPLOAD_ERR_OK && $sha256 !== '' && $sha256 === ($_POST['sha256'] ?? '');
+        $line = sprintf("%s upload of a file from disk: a plain form, SHA-256 %d bytes, %s (page: %s)\n",
+            $ok ? 'PASS' : 'FAIL', (int) ($file['size'] ?? 0), $sha256, (string) ($_POST['sha256'] ?? ''));
+        file_put_contents($log, $line, FILE_APPEND | LOCK_EX);
+        http_response_code(303);
+        header('Location: /selftest/form-done');
+        exit;
+
+    case '/selftest/form-done':
+        echo '<!doctype html><title>Self-test</title><p id="form-done">the form was sent</p>';
+        exit;
 
     case '/selftest/form':
         http_response_code(303);
@@ -253,6 +278,10 @@ $token = (string) file_get_contents($tokenFile);
 <head><meta charset="utf-8"><title>Self-test</title><link rel="stylesheet" href="/style.css?v=1"></head>
 <body>
 <h1>Self-test, phase <?= $phase ?></h1>
+<p><input type="file" id="picked" multiple></p>
+<form id="picked-form" method="post" action="/selftest/picked-form" enctype="multipart/form-data">
+    <input type="file" id="form-file" name="f"><input type="hidden" name="sha256" id="form-sha256">
+</form>
 <table id="out"></table>
 <script>
 const phase = <?= $phase ?>;
@@ -277,13 +306,48 @@ async function check(name, test) {
 const json = async (url, options) => (await fetch(url, options)).json();
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-function fnv(bytes) {
-    let hash = 0x811c9dc5;
-    for (const byte of bytes) {
-        hash = Math.imul(hash ^ byte, 0x01000193) >>> 0;
-    }
-    return hash;
+// SHA-256 of a Blob or File, hex (WebCrypto: the window's page is a secure context, loopback or *.localhost)
+async function sha256(blob) {
+    const digest = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
+    return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 }
+
+// files from disk in #picked and #form-file (the test driver sets them): uploaded three ways, SHA-256 on both sides
+window.selftestPicked = async () => {
+    await sleep(500); // the shell's copies of picked files (Windows: UPLOAD_SCRIPT) are made on change
+    const files = [...document.getElementById('picked').files];
+    if (files.length === 0) {
+        await report('upload of a file from disk', false, 'no file in #picked');
+        return;
+    }
+    const want = await Promise.all(files.map(sha256));
+    const compare = (name, got) => report(name, got.length === files.length
+        && got.every((one, i) => one.error === 0 && one.size === files[i].size && one.sha256 === want[i]),
+        got.map((one) => `${one.name}: ${one.size} bytes, ${one.sha256}`).join('; ') + ` (page: ${want.join(', ')})`);
+    const form = () => {
+        const made = new FormData();
+        files.forEach((file) => made.append('f[]', file, file.name));
+        return made;
+    };
+    try {
+        await compare('upload of a file from disk: fetch + FormData, SHA-256', await json('/selftest/picked', {method: 'POST', body: form()}));
+        const xhr = new XMLHttpRequest();
+        const sent = new Promise((resolve) => xhr.addEventListener('loadend', resolve));
+        xhr.open('POST', '/selftest/picked');
+        xhr.send(form());
+        await sent;
+        await compare('upload of a file from disk: XHR + FormData, SHA-256', JSON.parse(xhr.responseText || '[]'));
+    } catch (e) {
+        await report('upload of a file from disk', false, String(e));
+    }
+    // last: a plain form navigates away; PHP logs its result
+    const formFile = document.getElementById('form-file').files[0];
+    if (formFile) {
+        document.getElementById('form-sha256').value = await sha256(formFile);
+        document.getElementById('picked-form').requestSubmit();
+    }
+    return 'sent';
+};
 
 async function phaseOne() {
     await check('session cookie', async () => {
@@ -296,12 +360,12 @@ async function phaseOne() {
         localStorage.setItem('selftest', token);
         return json('/selftest/remember-check');
     });
-    await check('upload (FormData, multipart, 300 KB)', async () => {
+    await check('upload built in memory (FormData, 300 KB), SHA-256', async () => {
         const bytes = new Uint8Array(300000).map((_, i) => (i * 7) & 255);
         const form = new FormData();
         form.append('file', new Blob([bytes], {type: 'application/pdf'}), 'report.pdf');
         form.append('size', String(bytes.length));
-        form.append('fnv', String(fnv(bytes)));
+        form.append('sha256', await sha256(new Blob([bytes])));
         return json('/selftest/upload', {method: 'POST', body: form});
     });
     await check('form POST, 303 redirect', async () => {

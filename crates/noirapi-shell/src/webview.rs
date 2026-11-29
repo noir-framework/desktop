@@ -60,6 +60,22 @@ impl PageColors {
 pub const BROWSER_ARGS: &str =
     "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion";
 
+/// [`BROWSER_ARGS`], plus the browser's debugging port on `127.0.0.1:<port>` when `NOIRAPI_DEVTOOLS_PORT` says so, **in debug builds
+/// only**: a shipped app never opens it (anything on the PC could drive the signed-in window through it). For tests
+/// that drive the window, e.g. putting files from disk in a file input (the Windows CI). WebView2 157 ignored
+/// `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` once the app passed arguments of its own.
+#[must_use]
+pub fn browser_args() -> String {
+    devtools_args(cfg!(debug_assertions), std::env::var("NOIRAPI_DEVTOOLS_PORT").ok().as_deref())
+}
+
+fn devtools_args(debug: bool, port: Option<&str>) -> String {
+    match port.and_then(|port| port.trim().parse::<u16>().ok()) {
+        Some(port) if debug && port > 0 => format!("{BROWSER_ARGS} --remote-debugging-port={port}"),
+        _ => BROWSER_ARGS.to_string(),
+    }
+}
+
 /// The path the loading page requests on the app's scheme once it has painted (two animation frames): the shell
 /// answers it itself and puts the window on screen.
 pub const PAINTED_PATH: &str = "/__noirapi/painted";
@@ -378,9 +394,142 @@ pub const NO_PREFETCH_SCRIPT: &str = r"(() => {
     }).observe(document, { childList: true, subtree: true });
 })();";
 
+/// Runs at the start of every page in the app's windows on Windows, debug builds too: files the page sends become copies
+/// in memory first. WebView2 hands the shell's scheme handler a request body without the parts that point at a file
+/// on disk, so a file the user picked or dropped reached PHP empty (0 bytes), through a form and through `fetch` or
+/// XHR alike, while the same bytes built in memory arrived whole (found 2026-11-29 in a real app; WebView2 157).
+/// - a file input's files are replaced by copies as soon as they are picked or dropped (`change`), so a plain form
+///   submit sends the copies; a submit while a copy is still being made waits for it (`submit` event and
+///   `form.submit()`);
+/// - a `FormData`, `File` or `Blob` body given to `fetch` or `XMLHttpRequest.send` is copied before it goes, and so is
+///   a `Request` with a body.
+///
+/// Copies are kept in a `WeakSet`, so nothing is copied twice. A big file costs its size in memory until it is sent.
+/// It adds no elements, so a strict CSP is no obstacle.
+pub const UPLOAD_SCRIPT: &str = r"(() => {
+    const copies = new WeakSet();
+    const copied = (blob) => !(blob instanceof Blob) || copies.has(blob);
+    const copy = async (blob) => {
+        if (copied(blob)) {
+            return blob;
+        }
+        const bytes = await blob.arrayBuffer();
+        const made = blob instanceof File
+            ? new File([bytes], blob.name, { type: blob.type, lastModified: blob.lastModified })
+            : new Blob([bytes], { type: blob.type });
+        copies.add(made);
+        return made;
+    };
+    const formCopy = async (form) => {
+        const made = new FormData();
+        for (const [name, value] of form.entries()) {
+            if (value instanceof File) {
+                made.append(name, await copy(value), value.name);
+            } else {
+                made.append(name, value);
+            }
+        }
+        return made;
+    };
+    const needsCopy = (body) => body instanceof FormData
+        ? [...body.values()].some((value) => !copied(value))
+        : !copied(body);
+    const bodyCopy = (body) => body instanceof FormData ? formCopy(body) : copy(body);
+
+    const fetchFirst = window.fetch;
+    window.fetch = async function (input, init) {
+        if (init && init.body != null && needsCopy(init.body)) {
+            init = { ...init, body: await bodyCopy(init.body) };
+        } else if (input instanceof Request && input.body !== null && !(init && 'body' in init)) {
+            input = new Request(input, { body: await input.clone().arrayBuffer() });
+        }
+        return fetchFirst.call(this, input, init);
+    };
+
+    const sendFirst = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.send = function (body) {
+        if (body != null && (body instanceof FormData || body instanceof Blob) && needsCopy(body)) {
+            bodyCopy(body).then((made) => sendFirst.call(this, made), () => sendFirst.call(this, body));
+            return;
+        }
+        return sendFirst.call(this, body);
+    };
+
+    const pending = new Set();
+    const copyInput = (input) => {
+        if (!input.files || [...input.files].every(copied)) {
+            return null;
+        }
+        const work = Promise.all([...input.files].map(copy)).then((files) => {
+            const list = new DataTransfer();
+            files.forEach((file) => list.items.add(file));
+            input.files = list.files;
+            [...input.files].forEach((file) => copies.add(file));
+        }).finally(() => pending.delete(work));
+        pending.add(work);
+        return work;
+    };
+    const fileInput = (node) => node instanceof HTMLInputElement && node.type === 'file';
+    document.addEventListener('change', (event) => {
+        if (fileInput(event.target)) {
+            copyInput(event.target);
+        }
+    }, true);
+    // a form sent before its files are copies: copy them, then send it again
+    const ready = (form) => {
+        const work = [...form.elements].filter(fileInput).map(copyInput).filter(Boolean);
+        return work.length === 0 && pending.size === 0 ? null : Promise.all([...work, ...pending]);
+    };
+    document.addEventListener('submit', (event) => {
+        const form = event.target;
+        const waiting = form instanceof HTMLFormElement ? ready(form) : null;
+        if (waiting) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            const submitter = event.submitter;
+            waiting.then(() => form.requestSubmit(submitter && submitter.form === form ? submitter : undefined));
+        }
+    }, true);
+    const submitFirst = HTMLFormElement.prototype.submit;
+    HTMLFormElement.prototype.submit = function () {
+        const waiting = ready(this);
+        if (waiting) {
+            waiting.then(() => submitFirst.call(this));
+            return;
+        }
+        return submitFirst.call(this);
+    };
+})();";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn devtools_open_only_in_debug_builds_and_only_when_asked() {
+        assert_eq!(devtools_args(true, Some("9333")), format!("{BROWSER_ARGS} --remote-debugging-port=9333"));
+        assert_eq!(devtools_args(false, Some("9333")), BROWSER_ARGS, "never in a release build");
+        assert_eq!(devtools_args(true, None), BROWSER_ARGS);
+        assert_eq!(devtools_args(true, Some("x --bad")), BROWSER_ARGS, "a port, nothing else");
+        assert_eq!(devtools_args(true, Some("0")), BROWSER_ARGS);
+    }
+
+    #[test]
+    fn files_are_sent_as_copies_in_memory() {
+        for hook in [
+            "window.fetch = async function",
+            "XMLHttpRequest.prototype.send = function",
+            "document.addEventListener('change'",
+            "document.addEventListener('submit'",
+            "HTMLFormElement.prototype.submit = function",
+            "input.files = list.files",
+        ] {
+            assert!(UPLOAD_SCRIPT.contains(hook), "{hook}");
+        }
+        for refused in ["createElement(", "innerHTML", "insertAdjacentHTML"] {
+            assert!(!UPLOAD_SCRIPT.contains(refused), "{refused}");
+        }
+    }
 
     #[test]
     fn speculation_rules_are_taken_out_wherever_they_are_added() {

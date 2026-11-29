@@ -604,7 +604,7 @@ fn app_window<'a, M: tauri::Manager<Wry>>(
     // built hidden, on screen once its first page has loaded (present, reveal): WebView2 starting up is a blank window
     let mut builder = builder
         .theme(behaviour.theme)
-        .additional_browser_args(webview::BROWSER_ARGS)
+        .additional_browser_args(&webview::browser_args())
         .visible(false)
         .on_page_load(|window, payload| {
             if payload.event() == PageLoadEvent::Finished && window.label() == "main" {
@@ -618,6 +618,10 @@ fn app_window<'a, M: tauri::Manager<Wry>>(
         })
         .disable_drag_drop_handler()
         .initialization_script(webview::NO_PREFETCH_SCRIPT);
+    // WebView2 drops the file parts of a request body: files go as copies in memory (webview::UPLOAD_SCRIPT)
+    if cfg!(windows) {
+        builder = builder.initialization_script(webview::UPLOAD_SCRIPT);
+    }
     if behaviour.desktop_pages && !cfg!(debug_assertions) {
         builder = builder.initialization_script(webview::PAGE_SCRIPT);
     }
