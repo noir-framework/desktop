@@ -32,7 +32,8 @@
 //!    at most [`REVEAL_TIMEOUT`] later.
 //! 3. The first pages are requested once (warm-up: OPcache compiles while WebView2 is still starting).
 //! 4. Once the loading page is on screen, the window goes to the app's `/`; the spinner stays until that page paints.
-//! 5. On exit PHP stops (best effort: a request still running is not waited for long).
+//! 5. Closing the main window ends the app, its document windows with it. On exit PHP stops (best effort: a request
+//!    still running is not waited for long).
 //!
 //! In the window (module [`webview`], each part switchable in [`ShellConfig`] unless said): files dragged in from
 //! Explorer reach the page (HTML5 drag and drop, for an upload drop zone; always on); the page colour and the user's
@@ -65,6 +66,8 @@
 //!   of the download with it selected (it opened Documents when the path had a space).
 //! - CHANGES 2026-11-28: document windows load their page themselves: WebView2's own new-window navigation went
 //!   around the scheme handler, to a server on this PC (nginx's 404 instead of the PDF).
+//! - CHANGES 2026-11-29: closing the main window ends the app: a document window still open (perhaps behind other
+//!   windows) kept the process running after the main window had gone.
 
 mod alert;
 #[cfg(not(windows))]
@@ -81,7 +84,8 @@ use noirapi_shell_php::{DataDir, EmbedOptions, Manifest, Php, Services, StartErr
 use tauri::http;
 use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent};
 use tauri::{
-    AppHandle, Manager as _, RunEvent, UriSchemeResponder, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry,
+    AppHandle, Manager as _, RunEvent, UriSchemeResponder, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    WindowEvent, Wry,
 };
 
 pub use noirapi_shell_php::{Request, Response, Service};
@@ -438,8 +442,14 @@ pub fn run(config: ShellConfig, context: tauri::Context<Wry>) {
         Err(e) => alert_and_end(|| alert::no_window(&name, &e.to_string())),
     };
 
-    app.run(|handle, event| {
-        if let RunEvent::Exit = event {
+    app.run(|handle, event| match event {
+        // the main window has gone: the app ends, and its document windows close with it. Tauri ends only once every
+        // window is closed, so a PDF still open, perhaps behind other windows, kept a process with no main window.
+        RunEvent::WindowEvent { label, event: WindowEvent::Destroyed, .. } if label == "main" => {
+            noirapi_shell_php::embed::note("exit: the main window closed");
+            handle.exit(0);
+        }
+        RunEvent::Exit => {
             let services = handle.state::<ServicesState>().0.lock().unwrap_or_else(PoisonError::into_inner).take();
             if let Some(services) = services {
                 noirapi_shell_php::embed::note("exit: stopping the services");
@@ -450,6 +460,7 @@ pub fn run(config: ShellConfig, context: tauri::Context<Wry>) {
             stop(php);
             noirapi_shell_php::embed::note("exit: done");
         }
+        _ => {}
     });
 }
 
