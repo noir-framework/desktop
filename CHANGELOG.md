@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Closing the main window ends the app.** A document window (a PDF behind a `target=_blank` link) still open, perhaps
+  behind other windows, kept the process running after the main window had gone: Tauri ends an app only once every
+  window is closed. Now the document windows close with the main window, and `php.log` notes "exit: the main window
+  closed". A deploy script that calls .NET's `CloseMainWindow()` should call it again while the process lives: with
+  a document window open, .NET picks that window, the topmost, and not the main one. The Windows CI checks it
+  (`.github/scripts/close-tests.ps1`): seven closes (idle, a request running, starting, a document open, through
+  `CloseMainWindow`, a document closed first, after 3 minutes idle) must each end the process with PHP stopped. When
+  one does not, the report shows the process's windows and thread stacks. Without the fix the "document open" close
+  failed.
+
 - **macOS: the real window is tested.** The macOS CI runs a self-test in the app's own window over two starts:
   - uploads, a POST with a 303, files from PHP whole and in a Range;
   - an attachment saved to `~/Downloads`, a web link handed to the browser;
