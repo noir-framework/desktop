@@ -127,22 +127,6 @@ jobs:
           grep -q '\] 200 GET ' smoke/php.log
           if grep -iE 'warning|unable to load|fatal' smoke/php.log; then exit 1; fi
 
-      - name: Diagnose https (temporary)
-        continue-on-error: true
-        run: |
-          res="$(ls -d examples/hello/dist/*.app)/Contents/Resources/php"
-          for f in "$res/libphp.dylib" "$res/ext/openssl.so" "$res/ext/curl.so" "$res/lib/libssl.3.dylib" "$res/lib/libcurl.4.dylib"; do
-            echo "== $f"; otool -L "$f" | tail -n +2
-          done
-          ext=$(~/php-zts/bin/php-config --extension-dir)
-          get='$r = @file_get_contents("https://www.php.net/", false, stream_context_create(["http" => ["method" => "HEAD"]])); var_dump($r !== false, $http_response_header[0] ?? error_get_last());'
-          echo "== CLI, openssl only"
-          ~/php-zts/bin/php -n -d extension_dir="$ext" -d extension=openssl -d openssl.cafile=/etc/ssl/cert.pem -r "$get" || echo "exit $?"
-          echo "== CLI, curl then openssl"
-          ~/php-zts/bin/php -n -d extension_dir="$ext" -d extension=curl -d extension=openssl -d openssl.cafile=/etc/ssl/cert.pem -r "$get" || echo "exit $?"
-          echo "== CLI, curl"
-          ~/php-zts/bin/php -n -d extension_dir="$ext" -d extension=curl -r '$c = curl_init("https://www.php.net/"); curl_setopt_array($c, [CURLOPT_NOBODY => true, CURLOPT_RETURNTRANSFER => true]); curl_exec($c); var_dump(curl_getinfo($c, CURLINFO_RESPONSE_CODE), curl_error($c));' || echo "exit $?"
-
       - name: Self-test in the window (examples/hello/app/htdocs/selftest.php)
         run: |
           app=$(ls -d examples/hello/dist/*.app)
@@ -225,30 +209,6 @@ jobs:
           cp "$res/php/ext/zip.so" "$res/php/ext/planted.so"
           refused planted-extension
           rm "$res/php/ext/planted.so"
-
-      - name: Diagnose https without curl (temporary)
-        if: failure()
-        run: |
-          PHP_EXTENSIONS=$(find "$(~/php-zts/bin/php-config --extension-dir)" -name '*.so' -exec basename {} .so \; | grep -vx curl | sort | xargs)
-          export PHP_EXTENSIONS SKIP_STAGE=1 TAURI="npx --yes @tauri-apps/cli@$TAURI_CLI_VERSION"
-          build/scripts/build-macos.sh examples/hello > /dev/null
-          base="$HOME/Library/Application Support/org.noirapi.hello"
-          rm -rf "$base"
-          app=$(ls -d examples/hello/dist/*.app)
-          lldb --batch -o "settings set target.env-vars NOIRAPI_SELFTEST=1" -o run -k "thread backtrace all" -k "quit 1" \
-            -- "$app/Contents/MacOS/hello" > smoke/nocurl.out 2>&1 &
-          pid=$!
-          for _ in $(seq 90); do
-            grep -q '^DONE 1' "$base/selftest.log" 2> /dev/null && break
-            kill -0 "$pid" 2> /dev/null || break
-            sleep 1
-          done
-          screencapture -x smoke/nocurl.png || true
-          kill "$pid" 2> /dev/null || true
-          pkill -x hello || true
-          cp "$base/selftest.log" smoke/nocurl-selftest.log || true
-          cat smoke/nocurl-selftest.log || true
-          grep -m3 "stop reason\|frame #" smoke/nocurl.out || true
 
       - name: Upload the run's log and screenshot
         if: always()

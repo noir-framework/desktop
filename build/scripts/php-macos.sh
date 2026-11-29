@@ -48,9 +48,24 @@ cd "$work/php"
     --enable-mysqlnd --with-pdo-mysql=shared,mysqlnd --with-mysqli=shared,mysqlnd --with-openssl=shared \
     --with-curl=shared --with-sodium=shared --enable-intl=shared --enable-sockets=shared \
     --with-gmp=shared,"$(brew --prefix gmp)" --enable-soap=shared
+# PHP's bundled libtool links the extensions and libphp with -flat_namespace -undefined suppress unless
+# MACOSX_DEPLOYMENT_TARGET is a 10.x: every symbol is then bound to the first loaded library that has the name. In an
+# app with a webview that is Apple's own: openssl.so's SSL_CTX_new ran libboringssl's (WebKit loads it) and crashed
+# (2026-11-29, CI). A two-level namespace binds each import to the library it was linked against; PHP's own symbols,
+# which the extensions do not link, stay dynamic_lookup.
+echo "== flat namespace in libtool: $(grep -c 'flat_namespace' libtool || true) line(s)"
+perl -pi -e 's/(?:\\?\$\{wl\}|-Wl,)?-flat_namespace\s*//g; s/(-undefined\s+(?:\\?\$\{wl\}|-Wl,)?)suppress/${1}dynamic_lookup/g' \
+    libtool Makefile
 make -j"$(sysctl -n hw.ncpu)"
 make install
 cp LICENSE "$PREFIX/LICENSE"
+
+for file in "$PREFIX/lib/libphp.dylib" "$("$PREFIX/bin/php-config" --extension-dir)"/*.so; do
+    if ! otool -hv "$file" | grep -q TWOLEVEL; then
+        echo "$file: linked with a flat namespace" >&2
+        exit 1
+    fi
+done
 
 ls -l "$PREFIX"/lib/libphp*
 "$PREFIX/bin/php" -n -m | tr '\n' ' '
