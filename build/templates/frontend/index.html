@@ -39,7 +39,7 @@
     <div id="error" role="alert">
         <h1>The app could not start</h1>
         <pre id="error-text"></pre>
-        <p class="muted">Log: <code id="error-log"></code></p>
+        <p class="muted" id="error-log-line">Log: <code id="error-log"></code></p>
     </div>
 </main>
 <script>
@@ -47,6 +47,8 @@
     window.showError = (message, logPath) => {
         document.getElementById('error-text').textContent = message;
         document.getElementById('error-log').textContent = logPath;
+        // none when the app stopped before PHP (its files were checked first): no log was written
+        document.getElementById('error-log-line').hidden = !logPath;
         document.body.classList.add('failed');
     };
     if (Array.isArray(window.__startupError)) {
