@@ -7,10 +7,15 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock, mpsc};
 use std::thread;
+use std::time::{Duration, Instant};
 
-use noirapi_shell_php::{BRIDGE_FILE, DataDir, EmbedOptions, Php, Request, Response, random_hex};
+use noirapi_shell_php::service::{SHELL_HEADER, TOKEN_ENV};
+use noirapi_shell_php::{BRIDGE_FILE, DataDir, EmbedOptions, Php, Request, Response, Services, random_hex};
+
+/// The launch token the fixture's PHP gets ([`TOKEN_ENV`]), as the shell makes one when an app has services.
+const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
 /// `libnoirapi.so` of this build (`cargo build -p noirapi-php`, which build/scripts/gate.sh runs before the tests),
 /// or the one `NOIRAPI_PHP_BRIDGE` names.
@@ -26,7 +31,7 @@ fn bridge() -> PathBuf {
 }
 
 struct Fixture {
-    php: Php,
+    php: Arc<Php>,
     root: PathBuf,
 }
 
@@ -111,6 +116,10 @@ switch ($path) {
         header('Content-Length: 12345');
         header('X-Noirapi-File: ' . $_GET['path']);
         break;
+    case '/probe/shell':
+        $sent = $_SERVER['HTTP_X_NOIRAPI_SHELL'] ?? '';
+        echo json_encode(['shell' => hash_equals((string) getenv('NOIRAPI_SHELL_TOKEN'), $sent), 'sent' => $sent]);
+        break;
     case '/probe/log':
         error_log('probe says hello');
         echo 'logged';
@@ -139,8 +148,9 @@ fn fixture() -> &'static Fixture {
         // Linux: PHP's timeout is a process-wide signal; the test process has many threads
         options.settings.push("max_execution_time=0".to_string());
         options.env.push(("APP_SECRET".to_string(), "s3cret".to_string()));
+        options.env.push((TOKEN_ENV.to_string(), TOKEN.to_string()));
 
-        Fixture { php: Php::start(&options).expect("PHP starts"), root }
+        Fixture { php: Arc::new(Php::start(&options).expect("PHP starts")), root }
     })
 }
 
@@ -362,4 +372,42 @@ fn php_runs_once_per_process() {
     options.script = fixture().root.join("htdocs/router.php");
     let error = Php::start(&options).unwrap_err();
     assert!(error.message.contains("already started"), "{error}");
+}
+
+#[test]
+fn a_service_calls_php_as_the_shell_and_stops_with_the_app() {
+    let services = Services::new(&fixture().php, TOKEN);
+    let (first, first_rx) = mpsc::channel();
+    let (last, last_rx) = mpsc::channel();
+    services.spawn("probe", move |service| {
+        // a header of its own is replaced by the token
+        let request = Request { headers: vec![(SHELL_HEADER.into(), "forged".into())], ..Request::get("/probe/shell") };
+        first.send(service.call(request)).unwrap();
+        let woke = service.wait(Duration::from_secs(30));
+        last.send((woke, service.stopping(), service.call(Request::get("/probe/shell")).status)).unwrap();
+    });
+
+    let answer = first_rx.recv_timeout(Duration::from_secs(10)).expect("the service called PHP");
+    assert_eq!(answer.status, 200);
+    assert_eq!(json(&answer)["shell"], true, "PHP sees the launch token");
+
+    let stopping = Instant::now();
+    assert!(services.stop(Duration::from_secs(5)), "the service returned");
+    assert!(stopping.elapsed() < Duration::from_secs(2), "wait() woke at the stop, not at its timeout");
+    let (woke, stopping_now, status) = last_rx.recv().unwrap();
+    assert!(woke && stopping_now);
+    assert_eq!(status, 503, "no call into PHP once the app is stopping");
+
+    services.spawn("late", |_| panic!("a service is not started after stop"));
+    assert!(services.stop(Duration::from_millis(100)));
+}
+
+#[test]
+fn the_window_cannot_send_the_shell_header() {
+    for name in [SHELL_HEADER, "x-noirapi-shell", "X-Noirapi_Shell"] {
+        let response = call(Request { headers: vec![(name.into(), TOKEN.into())], ..Request::get("/probe/shell") });
+        let body = json(&response);
+        assert_eq!(body["shell"], false, "{name}");
+        assert_eq!(body["sent"], "", "{name} never reaches PHP");
+    }
 }

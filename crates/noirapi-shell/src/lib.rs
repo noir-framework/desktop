@@ -77,13 +77,14 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use noirapi_shell_php::{DataDir, EmbedOptions, Manifest, Php, Request, Response, StartError, integrity};
+use noirapi_shell_php::{DataDir, EmbedOptions, Manifest, Php, Services, StartError, integrity, service};
 use tauri::http;
 use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent};
 use tauri::{
     AppHandle, Manager as _, RunEvent, UriSchemeResponder, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry,
 };
 
+pub use noirapi_shell_php::{Request, Response, Service};
 use webview::Target;
 pub use webview::{DocumentWindow, DownloadFolder, PageColors, RemotePages, Rgb, app_url};
 
@@ -129,6 +130,30 @@ pub struct ShellConfig {
     pub remote: Option<RemotePages>,
     /// the title of the main window and document windows' first one; `None`: `productName` ([`ShellConfig::title`])
     pub title: Option<String>,
+    /// the app's own threads that call its PHP ([`ShellConfig::service`])
+    services: ServiceList,
+}
+
+type ServiceFn = Box<dyn FnOnce(Service) + Send>;
+
+/// The services an app added, taken once when PHP has started (a [`ShellConfig`] is cloned, the list is not).
+#[derive(Clone, Default)]
+struct ServiceList(Arc<Mutex<Vec<(String, ServiceFn)>>>);
+
+impl ServiceList {
+    fn names(&self) -> Vec<String> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).iter().map(|(name, _)| name.clone()).collect()
+    }
+
+    fn take(&self) -> Vec<(String, ServiceFn)> {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+impl std::fmt::Debug for ServiceList {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.names()).finish()
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -167,7 +192,21 @@ impl ShellConfig {
             desktop_pages: true,
             remote: None,
             title: None,
+            services: ServiceList::default(),
         }
+    }
+
+    /// Runs `service` on a thread of its own once PHP has started (after the warm-up), e.g. an app's connector to
+    /// another program on the PC; each call adds one. Its [`Service::call`] runs requests in the app's PHP with the
+    /// header `X-Noirapi-Shell` set to a token made at each launch, which PHP also gets as
+    /// `getenv('NOIRAPI_SHELL_TOKEN')`: the app serves its internal routes only when they match (`hash_equals`). The
+    /// window can never send that header. Successful calls are not written to `php.log`, failed ones (400 and up) are.
+    /// On exit [`Service::wait`] returns true and calls answer 503; the shell waits up to [`SERVICE_STOP_TIMEOUT`]
+    /// for the threads to return, then stops PHP. Release builds abort on a panic: a service returns errors instead.
+    #[must_use]
+    pub fn service(self, name: &str, service: impl FnOnce(Service) + Send + 'static) -> Self {
+        self.services.0.lock().unwrap_or_else(PoisonError::into_inner).push((name.to_string(), Box::new(service)));
+        self
     }
 
     /// The list of the build's files and their hashes that `build/scripts/build.sh` writes to the app's
@@ -315,6 +354,13 @@ impl PhpState {
 /// How long the shell waits on exit for PHP to finish the requests it is running.
 const STOP_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// How long the shell waits on exit for the app's services ([`ShellConfig::service`]) to return, before it stops PHP.
+pub const SERVICE_STOP_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// The services of this launch, once PHP has started.
+#[derive(Default)]
+struct ServicesState(Mutex<Option<Services>>);
+
 /// How long a window stays unseen at most while its first page loads ([`present`]).
 pub const REVEAL_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -354,6 +400,7 @@ pub fn run(config: ShellConfig, context: tauri::Context<Wry>) {
     let app_name = name.clone();
     let built = tauri::Builder::default()
         .manage(PhpState::default())
+        .manage(ServicesState::default())
         .register_asynchronous_uri_scheme_protocol(webview::SCHEME, |ctx, request, responder| {
             serve(ctx.app_handle(), ctx.webview_label(), request, responder);
         })
@@ -393,6 +440,11 @@ pub fn run(config: ShellConfig, context: tauri::Context<Wry>) {
 
     app.run(|handle, event| {
         if let RunEvent::Exit = event {
+            let services = handle.state::<ServicesState>().0.lock().unwrap_or_else(PoisonError::into_inner).take();
+            if let Some(services) = services {
+                noirapi_shell_php::embed::note("exit: stopping the services");
+                services.stop(SERVICE_STOP_TIMEOUT);
+            }
             noirapi_shell_php::embed::note("exit: stopping PHP");
             let php = handle.state::<PhpState>().0.lock().unwrap_or_else(PoisonError::into_inner).take();
             stop(php);
@@ -792,6 +844,14 @@ fn start_php(handle: &AppHandle, config: &ShellConfig) -> Result<String, StartEr
     options.settings.extend(config.settings.iter().cloned());
     options.env.push((config.secret_env.clone(), secret));
     options.env.extend(config.env.iter().cloned());
+    let services = config.services.take();
+    let token = if services.is_empty() {
+        String::new()
+    } else {
+        let token = noirapi_shell_php::random_hex(32).map_err(|e| early(format!("service token: {e}")))?;
+        options.env.push((service::TOKEN_ENV.to_string(), token.clone()));
+        token
+    };
 
     // Linux: the window reaches PHP over HTTP on loopback (loopback.rs), not the custom scheme
     #[cfg(not(windows))]
@@ -809,7 +869,16 @@ fn start_php(handle: &AppHandle, config: &ShellConfig) -> Result<String, StartEr
     let paths: Vec<&str> = config.warm_up.iter().map(String::as_str).collect();
     php.warm_up(&paths);
 
-    *handle.state::<PhpState>().0.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(php));
+    let php = Arc::new(php);
+    *handle.state::<PhpState>().0.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&php));
+    if !services.is_empty() {
+        let running = Services::new(&php, &token);
+        for (name, service) in services {
+            noirapi_shell_php::embed::note(&format!("service {name}: starting"));
+            running.spawn(&name, service);
+        }
+        *handle.state::<ServicesState>().0.lock().unwrap_or_else(PoisonError::into_inner) = Some(running);
+    }
 
     #[cfg(not(windows))]
     return Ok(loopback.entry("/"));

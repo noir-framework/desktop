@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Services: an app's own threads that call its PHP** (`ShellConfig::service`, `noirapi-shell-php`'s `service`
+  module), e.g. an app's built-in connector to a desktop program, connected while the app runs. Each starts once PHP
+  is up. `Service::call` runs a request in the app's PHP with `X-Noirapi-Shell` set to a per-launch token, which PHP
+  also gets as `getenv('NOIRAPI_SHELL_TOKEN')`. The window can never send that header: `Php::submit` drops it under
+  any spelling. Successful calls stay out of `php.log`. `Service::wait` wakes at once on exit, the shell waits up to 2 s
+  for the services and then stops PHP, and calls after the stop answer 503. Tested with real PHP: the token reaches
+  PHP, a forged header from the window does not, and the stop wakes a waiting service.
 - **https from PHP works on Windows.** php.net's PHP for Windows ships no CA bundle and its curl does not read Windows'
   certificate store, so every curl call to an https server failed (error 60), e.g. an app's OAuth token request in
   production; tests used an http dev server. Every build now ships `php/cacert.pem` (`build/ca/`: Mozilla's roots

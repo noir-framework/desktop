@@ -21,9 +21,11 @@ pub mod data;
 pub mod embed;
 pub mod files;
 pub mod integrity;
+pub mod service;
 pub mod settings;
 
 pub use data::{DataDir, plain, random_hex};
 pub use embed::{BRIDGE_FILE, EmbedOptions, Php, Request, Response};
 pub use integrity::{Manifest, Sealed};
+pub use service::{Service, Services};
 pub use settings::{StartError, bundled_extensions, default_settings};
