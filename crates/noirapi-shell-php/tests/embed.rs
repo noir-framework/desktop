@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use sha2::{Digest as _, Sha256};
 
 use noirapi_shell_php::service::{SHELL_HEADER, TOKEN_ENV};
-use noirapi_shell_php::{BRIDGE_FILE, DataDir, EmbedOptions, Php, Request, Response, Services, random_hex};
+use noirapi_shell_php::{BRIDGE_FILE, DataDir, EmbedOptions, Php, Request, Response, Services, plain, random_hex};
 
 /// The launch token the fixture's PHP gets ([`TOKEN_ENV`]), as the shell makes one when an app has services.
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
@@ -279,8 +279,9 @@ fn a_multipart_upload_becomes_an_uploaded_file_in_temp() {
     assert_eq!(body["uploaded"], true);
     assert_eq!(body["month"], "2026-07");
     assert_eq!(body["same"], true, "the uploaded file holds the bytes sent");
-    // PHP reports the real path: on macOS the temp folder is under /var, a link to /private/var
-    let temp = fs::canonicalize(fixture().root.join("data/temp")).unwrap();
+    // PHP reports the real path: on macOS the temp folder is under /var, a link to /private/var; on Windows without
+    // canonicalize's \\?\ prefix
+    let temp = plain(&fs::canonicalize(fixture().root.join("data/temp")).unwrap());
     assert_eq!(Path::new(body["tmp_dir"].as_str().unwrap()), temp, "upload_tmp_dir is the writable root's temp");
 }
 
