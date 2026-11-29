@@ -37,7 +37,7 @@ jobs:
 
       - name: Cache PHP
         id: php-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/php-zts
           key: php-zts-${{ runner.os }}-${{ runner.arch }}-macos-15-${{ hashFiles('build/scripts/php-macos.sh') }}
@@ -91,4 +91,7 @@ jobs:
         continue-on-error: true
         env:
           TAURI_CONFIG: '{"bundle":{"resources":null}}'
-        run: PHP_CONFIG=~/php-zts/bin/php-config DYLD_LIBRARY_PATH=~/php-zts/lib cargo test --workspace --locked
+        run: |
+          # the tests look for libnoirapi.so (Linux's name) unless told
+          export NOIRAPI_PHP_BRIDGE="$PWD/target/debug/libnoirapi.dylib"
+          PHP_CONFIG=~/php-zts/bin/php-config DYLD_LIBRARY_PATH=~/php-zts/lib cargo test --workspace --locked
