@@ -54,9 +54,7 @@ are expectations to confirm first.
   the window shows again; tests must not wait on a timer while the window is hidden.
 - Not for shipping yet:
   - there is no Developer ID or notarization;
-  - Homebrew's libraries target the macOS they were built for (the minimum version is still to decide);
-  - two OpenSSL majors end up in the bundle (PHP's `openssl` uses 3, Homebrew's curl uses 4). That works with
-    macOS's two-level namespace, but one is better: build curl's or PHP's against the same one.
+  - Homebrew's libraries target the macOS they were built for (the minimum version is still to decide).
 
 Read first: [README.md](../README.md) (what the shell does), [linux-notes.md](linux-notes.md) (the last port: most of
 it applies to macOS), [windows-notes.md](windows-notes.md), [php-threads.md](php-threads.md) (why a thread-safe PHP).
