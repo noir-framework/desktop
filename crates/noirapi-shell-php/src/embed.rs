@@ -50,7 +50,22 @@ static STARTED: AtomicBool = AtomicBool::new(false);
 static LOG: OnceLock<Mutex<File>> = OnceLock::new();
 
 /// The file of the SAPI and PHP's import in `php\` ([`EmbedOptions::bridge`]).
-pub const BRIDGE_FILE: &str = if cfg!(windows) { "noirapi.dll" } else { "libnoirapi.so" };
+pub const BRIDGE_FILE: &str = if cfg!(windows) {
+    "noirapi.dll"
+} else if cfg!(target_os = "macos") {
+    "libnoirapi.dylib"
+} else {
+    "libnoirapi.so"
+};
+
+/// The embedded PHP in `php\`, loaded first by its full path ([`EmbedOptions::preload`]).
+const PHP_FILE: &str = if cfg!(windows) {
+    "php8ts.dll"
+} else if cfg!(target_os = "macos") {
+    "libphp.dylib"
+} else {
+    "libphp.so"
+};
 
 /// The stack of a request thread: PHP checks the real stack size, and Rust's 2 MB default is small for a framework.
 const THREAD_STACK: usize = 16 * 1024 * 1024;
@@ -101,7 +116,8 @@ pub struct EmbedOptions {
 impl EmbedOptions {
     /// The layout of an installed app: `<install>\noirapi.dll` (next to the exe), `<install>\php\` (`php8ts.dll`, the
     /// extensions' DLLs), `<install>\php\ext\`, `<install>\app.phar`. On Linux `libnoirapi.so`, `php/libphp.so`,
-    /// `php/ext/<name>.so` and the libraries they load in `php/lib/`.
+    /// `php/ext/<name>.so` and the libraries they load in `php/lib/`; on macOS `libnoirapi.dylib` and
+    /// `php/libphp.dylib`.
     #[must_use]
     pub fn bundled(install_dir: &Path, data: DataDir, config_name: &str) -> Self {
         let install_dir = plain(install_dir);
@@ -113,8 +129,9 @@ impl EmbedOptions {
         Self {
             bridge: install_dir.join(BRIDGE_FILE),
             // the app's own PHP, by its full path, before the bridge: the bridge's import (php8ts.dll; libphp.so, matched
-            // by its soname) is then this one, never a library of that name found elsewhere
-            preload: vec![php_dir.join(if cfg!(windows) { "php8ts.dll" } else { "libphp.so" })],
+            // by its soname; libphp.dylib by its install name, @loader_path/php/) is then this one, never a library of
+            // that name found elsewhere
+            preload: vec![php_dir.join(PHP_FILE)],
             php_dir: Some(php_dir.clone()),
             extension_dir: Some(php_dir.join("ext")),
             script: install_dir.join("app.phar"),
@@ -730,7 +747,7 @@ mod ffi {
         }
     }
 
-    /// Linux (the tests): `dlopen`, global, so the extensions PHP loads find libphp's symbols.
+    /// Linux and macOS: `dlopen`, global, so the extensions PHP loads find libphp's symbols.
     #[cfg(not(windows))]
     mod os {
         use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -738,6 +755,10 @@ mod ffi {
         use std::path::Path;
 
         const RTLD_NOW: c_int = 2;
+        // macOS's value is not Linux's: there 0x100 is RTLD_FIRST
+        #[cfg(target_os = "macos")]
+        const RTLD_GLOBAL: c_int = 0x8;
+        #[cfg(not(target_os = "macos"))]
         const RTLD_GLOBAL: c_int = 0x100;
 
         unsafe extern "C" {

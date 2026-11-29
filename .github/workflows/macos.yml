@@ -5,9 +5,9 @@
 # The macOS port is not finished (docs/macos-port.md), so this runs what works today and grows with it:
 #   1. PHP 8.5.13 thread-safe with the embed SAPI (build/scripts/php-macos.sh), cached
 #   2. rustfmt, clippy (warnings are errors) and the bridge (crates/noirapi-php) for aarch64-apple-darwin
-#   3. cargo test, the embedded-PHP tests included (they load the system's PHP, so they don't reach the shell's
-#      preload of an installed php/libphp, where dlopen's RTLD_GLOBAL is still Linux's value)
-# Next, as the port lands: examples/hello, then examples/probe and its self-test.
+#   3. cargo test, the embedded-PHP tests included
+#   4. examples/hello as a .app (build/scripts/build-macos.sh), started: PHP must answer its first page
+# Next, as the port lands: examples/probe and its self-test.
 name: macOS
 
 on:
@@ -34,7 +34,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
 
       - name: Cache PHP
         id: php-cache
@@ -91,7 +91,35 @@ jobs:
       - name: cargo test
         env:
           TAURI_CONFIG: '{"bundle":{"resources":null}}'
+        run: PHP_CONFIG=~/php-zts/bin/php-config DYLD_LIBRARY_PATH=~/php-zts/lib cargo test --workspace --locked
+
+      - name: Build examples/hello (.app)
+        run: TAURI="npx --yes @tauri-apps/cli@$TAURI_CLI_VERSION" build/scripts/build-macos.sh examples/hello
+
+      - name: Run examples/hello
         run: |
-          # the tests look for libnoirapi.so (Linux's name) unless told
-          export NOIRAPI_PHP_BRIDGE="$PWD/target/debug/libnoirapi.dylib"
-          PHP_CONFIG=~/php-zts/bin/php-config DYLD_LIBRARY_PATH=~/php-zts/lib cargo test --workspace --locked
+          app=$(ls -d examples/hello/dist/*.app)
+          logs="$HOME/Library/Application Support/org.noirapi.hello/logs"
+          mkdir -p smoke
+          "$app/Contents/MacOS/hello" > smoke/hello.out 2>&1 &
+          pid=$!
+          for _ in $(seq 60); do
+            grep -q '\] 200 GET ' "$logs/php.log" 2> /dev/null && break
+            kill -0 "$pid" 2> /dev/null || break
+            sleep 1
+          done
+          sleep 3
+          screencapture -x smoke/hello.png || true
+          kill "$pid" 2> /dev/null || true
+          cp "$logs/php.log" smoke/ 2> /dev/null || true
+          echo "== stdout/stderr"; cat smoke/hello.out
+          echo "== php.log"; cat smoke/php.log 2> /dev/null || echo "(none)"
+          grep -q '\] 200 GET ' smoke/php.log
+
+      - name: Upload the run's log and screenshot
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: hello-macos
+          path: smoke/
+          if-no-files-found: ignore
