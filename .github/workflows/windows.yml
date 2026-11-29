@@ -104,9 +104,24 @@ jobs:
       - name: Bridge and the embedded-PHP tests (on Windows)
         run: |
           cargo build -p noirapi-php --locked
-          cargo test -p noirapi-shell-php --locked
+          cargo test -p noirapi-shell-php --locked --no-run
+          # three times: a crash that comes and goes (0xc0000005 seen once in four runs)
+          $failed = 0
+          foreach ($round in 1..3) {
+            "== round $round"
+            cargo test -p noirapi-shell-php --locked --test embed 2>&1 | Select-String -Pattern 'test result|FAILED|panicked|error|exit code'
+            if ($LASTEXITCODE -ne 0) { $failed++ }
+          }
+          if ($failed -gt 0) {
+            "== $failed of 3 rounds failed: one test at a time, to see which one ends the process"
+            cargo test -p noirapi-shell-php --locked --test embed -- --test-threads=1 --nocapture 2>&1 |
+              Select-String -Pattern '^test |test result|exit code|panicked'
+          }
+          cargo test -p noirapi-shell-php --locked --lib
+          if ($failed -gt 0) { throw "the embedded-PHP tests failed in $failed of 3 rounds" }
 
       - name: Build examples/hello (native, unsealed)
+        if: ${{ !cancelled() }}
         run: |
           $build = 'examples/hello/build'
           cargo build --release -p noirapi-php --locked
@@ -122,10 +137,12 @@ jobs:
           Get-ChildItem target/release -Name | Select-String -Pattern '^(hello\.exe|noirapi\.dll|app\.phar|php)$'
 
       - uses: actions/setup-node@v5
+        if: ${{ !cancelled() }}
         with:
           node-version: 24
 
       - name: Self-test in the window, and files from disk (DOM.setFileInputFiles)
+        if: ${{ !cancelled() }}
         run: |
           $base = "$env:LOCALAPPDATA\org.noirapi.hello"
           $log = "$base\selftest.log"
