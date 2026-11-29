@@ -4,7 +4,9 @@
 #   idle            a plain close, right after the start
 #   busy            a request still running (PHP gets STOP_TIMEOUT, then the process ends)
 #   starting        closed one second after the start, while the window is still hidden or cloaked
-#   document        a document window (target=_blank) open: CloseMainWindow, then WM_CLOSE to the main window
+#   document        a document window (target=_blank) open, and the main window closed: the document goes with it
+#   document-deploy a document window open, and CloseMainWindow (a deploy script): .NET picks the document window,
+#                   the topmost, so a second call is needed; each must close a window
 #   document-closed a document window opened and closed again, then the main window closed
 #   idle-long       idle for 3 minutes first
 #
@@ -223,9 +225,15 @@ Test-Close 'starting' {
 Test-Close 'document' {
     param($app)
     Open-Document $app
-    if (Close-App $app 'CloseMainWindow') { return $true }
-    Say '  CloseMainWindow did not end it: WM_CLOSE to the main window'
     Close-App $app 'main'
+} 'exit: the main window closed'
+
+Test-Close 'document-deploy' {
+    param($app)
+    Open-Document $app
+    if (Close-App $app 'CloseMainWindow' 5) { return $true }
+    Say '  the first CloseMainWindow closed the document window; once more'
+    Close-App $app 'CloseMainWindow'
 } 'exit: done'
 
 Test-Close 'document-closed' {
