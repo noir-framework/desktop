@@ -11,7 +11,14 @@ const picked = split < 0 ? rest : rest.slice(0, split);
 const formFile = split < 0 ? null : rest[split + 1];
 
 const targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
-const page = targets.find((target) => target.type === 'page' && target.url.startsWith('http://app.localhost/'));
+// `node cdp-picked-files.mjs <port> --inspect`: where each page is, and what it logged (a stuck window)
+if (rest[0] === '--inspect') {
+    for (const target of targets) {
+        console.log(`${target.type}: ${target.url} (${target.title})`);
+    }
+}
+const page = targets.find((target) => target.type === 'page' && target.url.startsWith('http://app.localhost/'))
+    ?? (rest[0] === '--inspect' ? targets.find((target) => target.type === 'page') : null);
 if (!page) {
     console.error('no app page among', targets.map((target) => target.url));
     process.exit(1);
@@ -38,6 +45,28 @@ const send = (method, params = {}) => new Promise((resolve, reject) => {
         : resolve(message.result)));
     socket.send(JSON.stringify({ id, method, params }));
 });
+
+if (rest[0] === '--inspect') {
+    const logged = [];
+    socket.addEventListener('message', (event) => {
+        const message = JSON.parse(event.data);
+        if (message.method === 'Runtime.consoleAPICalled' || message.method === 'Runtime.exceptionThrown'
+            || message.method === 'Log.entryAdded') {
+            logged.push(JSON.stringify(message.params).slice(0, 400));
+        }
+    });
+    await send('Runtime.enable');
+    await send('Log.enable');
+    const state = await send('Runtime.evaluate', {
+        expression: 'JSON.stringify({ href: location.href, ready: document.readyState, error: window.__startupError ?? null, text: document.body?.innerText?.slice(0, 300) })',
+        returnByValue: true,
+    });
+    console.log('page:', state.result?.value);
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    console.log('logged:', logged.length ? logged.join('\n') : '(nothing)');
+    socket.close();
+    process.exit(0);
+}
 
 const { root } = await send('DOM.getDocument', { depth: 0 });
 const setFiles = async (selector, files) => {

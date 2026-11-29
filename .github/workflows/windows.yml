@@ -158,6 +158,10 @@ jobs:
               'FAIL upload of a file from disk: a plain form (no result)' | Add-Content $log
             }
           }
+          if (-not $done) {
+            '== the window, as DevTools sees it'
+            node .github/scripts/cdp-picked-files.mjs 9333 --inspect
+          }
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
           $shot = [System.Drawing.Bitmap]::new($screen.Width, $screen.Height)
@@ -165,7 +169,7 @@ jobs:
           $shot.Save("$PWD\smoke\selftest-windows.png")
           if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
           Copy-Item $log, "$base\logs\php.log" smoke/ -ErrorAction SilentlyContinue
-          Get-Content $log
+          if (Test-Path $log) { Get-Content $log } else { '(no selftest.log: the self-test page never ran)' }
           if (-not $done) { throw 'the self-test did not finish' }
           if (Select-String -Path $log -Pattern '^FAIL' -Quiet) { throw 'the self-test has failures' }
 
