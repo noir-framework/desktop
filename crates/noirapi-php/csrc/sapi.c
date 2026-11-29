@@ -271,6 +271,9 @@ int nsp_is_zts(void)
  * (0xC0000005 in zend_serialize_opcode_handler, seen on Windows CI, 2026-11-29; the same code runs on every ZTS build).
  * So it is built here, once, on the thread that starts PHP, before any request thread runs: a NOP's handler, turned
  * into its number.
+ *
+ * Reported upstream: https://github.com/php/php-src/issues/25910 (also 8.4.28; reproducer and patch linked there).
+ * Keep this until every PHP the shell ships has the fix; it is harmless after that (the table is only built early).
  */
 static void build_handler_table(void)
 {
