@@ -15,7 +15,9 @@ set -euo pipefail
 PREFIX="${1:?usage: php-macos.sh <prefix> | --deps}"
 PHP_VERSION=8.5.13
 PHP_SHA256=607602acaf0c3061818e9916ec44a058e8b3d43959a83862b9cd3ec7bf5b785f
-FORMULAE=(pkgconf libxml2 sqlite zlib libiconv openssl@3 curl oniguruma libsodium icu4c libzip libpng jpeg-turbo
+# openssl@4: the one Homebrew's curl, libssh2 and libngtcp2 use, so one OpenSSL is bundled, not 3 and 4 (PHP 8.5.13
+# builds and tests with OpenSSL 4.0 and 4.1, per its NEWS)
+FORMULAE=(pkgconf libxml2 sqlite zlib libiconv openssl@4 curl oniguruma libsodium icu4c libzip libpng jpeg-turbo
     freetype webp libxslt gmp)
 
 export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ENV_HINTS=1

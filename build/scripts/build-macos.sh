@@ -191,6 +191,12 @@ if [ -n "$outside" ]; then
     echo "$outside" >&2
     exit 1
 fi
+# one OpenSSL: two majors (PHP's openssl.so against one, Homebrew's curl against the other) is a build mistake
+majors=$(find "$PHP_OUT/lib" -name 'libssl.*.dylib' | sed 's#.*/libssl\.\([0-9]*\)\.dylib#\1#' | sort -u)
+if [ "$(echo "$majors" | grep -c .)" -gt 1 ]; then
+    echo "more than one OpenSSL in the bundle: libssl $(echo "$majors" | tr '\n' ' ')" >&2
+    exit 1
+fi
 
 cd "$BUILD"
 if [ -n "${UNSEALED:-}" ]; then

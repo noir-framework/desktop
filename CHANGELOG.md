@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **macOS: one OpenSSL in the bundle.** PHP's `openssl` extension was built against OpenSSL 3, while Homebrew's curl
+  (with libssh2 and libngtcp2) uses OpenSSL 4. So the app carried both majors. PHP is now built against
+  `openssl@4` too: PHP 8.5.13 supports OpenSSL 4.0 and 4.1, per its NEWS. `build-macos.sh` fails if more than one
+  `libssl` major ends up in `php/lib`.
+
 - **A deploy of only app.phar runs the new app.** OPcache's file cache (`temp\opcache`) was emptied only with a new
   build id, which is compiled into the exe. So after `dev-deploy.sh` (or any copy of just app.phar), the app ran the
   previous app.phar's compiled code, because OPcache does not check timestamps. Now the cache records the size and
