@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Installer: no more installs into the temp folder by mistake.** Tauri's installer reuses the folder of the last
+  install of the same `productName` unless `/D=` is given; after a scripted test install into `%TEMP%`, a plain
+  (also silent) install went there too. The hooks (`NOIRAPI_INSTALL_DIR`) now install in `%LOCALAPPDATA%\<productName>`
+  when the remembered folder is inside the temp folder and no `/D=` was given. Checked on Windows with a test
+  installer: remembered temp folder, `/D=` the same or another, another remembered folder, none, `Temp2`, upper case.
 - **Notes: why a thread-safe PHP** (`docs/php-threads.md`: ZTS against NTS, fibers and worker processes) and **a
   guide for the macOS port** (`docs/macos-port.md`: the per-system code, PHP as `libphp.dylib`, signing and the
   integrity list, the build script, open decisions). Found while writing it: `embed.rs`'s `dlopen` flags are Linux's

@@ -22,6 +22,13 @@
 ;    the app data (when "delete the application data" is ticked) with RmDir /r, which stops at that limit and leaves
 ;    the tree behind. So after it, the folder is removed again with rd and the \\?\ prefix, which has no such limit.
 ;
+; 4. A remembered install folder in the temp folder (NOIRAPI_INSTALL_DIR): Tauri's installer installs where the last
+;    install of the same productName went (the registry, HKCU\Software\<publisher>\<productName>), unless /D= says
+;    otherwise. A scripted test install with /D=%TEMP%\... left that behind, and the next plain install (silent, too)
+;    went into the temp folder, where cleaning tools delete it. So when the folder is the remembered one, lies in the
+;    temp folder and no /D= was given, it is the per-user default again (%LOCALAPPDATA%\<productName>). A /D= under the
+;    temp folder, or one picked on the directory page that differs from the remembered one, is kept.
+;
 ; An app with installer hooks of its own copies this file and adds to it: Tauri takes one hooks file.
 
 ; WebView2's id in the registry (Microsoft's, the same everywhere); a test may define another one first
@@ -89,7 +96,48 @@
   ${EndIf}
 !macroend
 
+; Runs at the start of the Install section (after Tauri's SetOutPath $INSTDIR, before any file is copied).
+!macro NOIRAPI_INSTALL_DIR
+  !if "${INSTALLMODE}" == "currentUser"
+  Push $0
+  Push $1
+  Push $2
+  ; /D= is the caller's choice. NSIS cuts it from $CMDLINE, so read the process's own command line.
+  System::Call 'kernel32::GetCommandLineW() w .r0'
+  ClearErrors
+  ${GetOptionsS} $0 "/D=" $1
+  ${If} ${Errors}
+    ReadRegStr $2 SHCTX "${MANUPRODUCTKEY}" ""
+    ${If} $2 != ""
+    ${AndIf} $2 == $INSTDIR
+      ; the temp folder by its long name ($TEMP may be an 8.3 one), then: is $INSTDIR inside it?
+      System::Call 'kernel32::GetLongPathNameW(w "$TEMP", w .r1, i ${NSIS_MAX_STRLEN}) i .r0'
+      ${If} $0 = 0
+        StrCpy $1 $TEMP
+      ${EndIf}
+      StrLen $0 $1
+      StrCpy $2 $INSTDIR $0
+      ${If} $2 == $1 ; StrCmp: case-insensitive, as Windows paths are
+        StrCpy $2 $INSTDIR 1 $0
+        ${If} $2 == "\"
+        ${OrIf} $2 == ""
+          DetailPrint "The last install folder was in the temp folder ($INSTDIR): installing in $LOCALAPPDATA\${PRODUCTNAME}"
+          StrCpy $2 $INSTDIR
+          StrCpy $INSTDIR "$LOCALAPPDATA\${PRODUCTNAME}"
+          SetOutPath $INSTDIR
+          RMDir $2 ; only if empty: Tauri's SetOutPath made it (and it could not go while it was the output folder)
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  Pop $2
+  Pop $1
+  Pop $0
+  !endif
+!macroend
+
 !macro NSIS_HOOK_PREINSTALL
+  !insertmacro NOIRAPI_INSTALL_DIR
   !insertmacro NOIRAPI_WEBVIEW2
   !insertmacro NOIRAPI_REMOVE_OLD_FILES
 !macroend
