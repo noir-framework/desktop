@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **A deploy of only app.phar runs the new app.** OPcache's file cache (`temp\opcache`) was emptied only with a new
+  build id, which is compiled into the exe. So after `dev-deploy.sh` (or any copy of just app.phar), the app ran the
+  previous app.phar's compiled code, because OPcache does not check timestamps. Now the cache records the size and
+  modification time of the app.phar it compiled (`.app-stamp`), and empties itself at launch when they differ.
+  `php.log` then notes "OPcache: the app changed since its code was compiled". The rest of `temp\` stays.
+  `DataDir::refresh_opcache`, tested with real PHP (a stale cache is dropped at start).
+
 - **Closing the main window ends the app.** A document window (a PDF behind a `target=_blank` link) still open, perhaps
   behind other windows, kept the process running after the main window had gone: Tauri ends an app only once every
   window is closed. Now the document windows close with the main window, and `php.log` notes "exit: the main window
