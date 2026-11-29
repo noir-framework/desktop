@@ -1,0 +1,342 @@
+<?php
+
+/*
+ * The window's self-test (CI: .github/workflows/macos.yml), only when the app was started with NOIRAPI_SELFTEST=1
+ * or 2 (index.php). The page's own JavaScript tries what apps do in the window, and each result is a line in
+ * <NOIRAPI_DATA>/selftest.log (PASS, FAIL or INFO, then the check's name):
+ *
+ * - phase 1: a session; a remember-me cookie and localStorage; an upload (FormData, multipart); a form POST with a 303;
+ *   a file PHP hands to the shell (X-Noirapi-File), whole and a Range; https from PHP (curl and PHP's own streams);
+ *   SQLite; the extensions at work (when the build has them); a web page, which must open outside; an attachment,
+ *   which the webview must save to ~/Downloads (CI checks the file)
+ * - phase 2, after a restart: the remember-me cookie, localStorage and the SQLite rows must still be there
+ *
+ * Each phase ends with "DONE <phase>".
+ */
+
+declare(strict_types=1);
+
+$base = rtrim((string) getenv('NOIRAPI_DATA'), '/');
+$phase = (int) getenv('NOIRAPI_SELFTEST');
+$log = "$base/selftest.log";
+$tokenFile = "$base/data/selftest-token";
+$path = (string) parse_url((string) ($_SERVER['REQUEST_URI'] ?? '/'), PHP_URL_PATH);
+session_save_path("$base/temp");
+
+/** @param array<string, mixed> $body */
+function answer(array $body): never
+{
+    header('Content-Type: application/json');
+    echo json_encode($body, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
+/** FNV-1a, 32 bits: the page computes the same over what it uploads. */
+function fnv(string $bytes): int
+{
+    $hash = 0x811c9dc5;
+    $length = strlen($bytes);
+    for ($i = 0; $i < $length; $i++) {
+        $hash = (($hash ^ ord($bytes[$i])) * 0x01000193) & 0xffffffff;
+    }
+
+    return $hash;
+}
+
+/** @return array<string, array{bool, string}> what each extension of this build does, when it has it */
+function extensions(string $temp): array
+{
+    $checks = [
+        'mbstring'  => static fn () => mb_strtoupper('äöü') === 'ÄÖÜ',
+        'intl'      => static fn () => new NumberFormatter('de_DE', NumberFormatter::DECIMAL)->format(1234.5) === '1.234,5',
+        'gd'        => static function (): bool {
+            $image = imagecreatetruecolor(10, 10);
+            ob_start();
+            imagepng($image);
+
+            return str_starts_with((string) ob_get_clean(), "\x89PNG");
+        },
+        'fileinfo'  => static fn () => new finfo(FILEINFO_MIME_TYPE)->buffer("\x89PNG\r\n\x1a\n" . str_repeat("\0", 32)) === 'image/png',
+        'zip'       => static function () use ($temp): bool {
+            $file = "$temp/selftest.zip";
+            $zip = new ZipArchive();
+            $zip->open($file, ZipArchive::CREATE | ZipArchive::OVERWRITE);
+            $zip->addFromString('a.txt', 'hello');
+            $zip->close();
+            $zip->open($file);
+            $ok = $zip->getFromName('a.txt') === 'hello';
+            $zip->close();
+            unlink($file);
+
+            return $ok;
+        },
+        'sodium'    => static function (): bool {
+            $pair = sodium_crypto_sign_keypair();
+            $signed = sodium_crypto_sign_detached('lease', sodium_crypto_sign_secretkey($pair));
+
+            return sodium_crypto_sign_verify_detached($signed, 'lease', sodium_crypto_sign_publickey($pair));
+        },
+        'openssl'   => static fn () => openssl_digest('abc', 'sha256') === 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+        'gmp'       => static fn () => gmp_strval(gmp_pow(2, 100)) === '1267650600228229401496703205376',
+        'pdo_sqlite' => static fn () => new PDO('sqlite::memory:')->query('SELECT sqlite_version()')->fetchColumn() !== false,
+        'sqlite3'   => static fn () => new SQLite3(':memory:')->querySingle('SELECT 1 + 1') === 2,
+        'xsl'       => static function (): bool {
+            $xsl = new DOMDocument();
+            $xsl->loadXML('<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output method="text"/><xsl:template match="/">ok:<xsl:value-of select="a"/></xsl:template></xsl:stylesheet>');
+            $processor = new XSLTProcessor();
+            $processor->importStylesheet($xsl);
+            $doc = new DOMDocument();
+            $doc->loadXML('<a>1</a>');
+
+            return $processor->transformToXml($doc) === 'ok:1';
+        },
+        'soap'      => static fn () => class_exists(SoapClient::class),
+        'curl'      => static fn () => (curl_version()['ssl_version'] ?? '') !== '',
+        'exif'      => static fn () => function_exists('exif_read_data'),
+        'sockets'   => static fn () => socket_create(AF_INET, SOCK_STREAM, SOL_TCP) !== false,
+        'mysqli'    => static fn () => class_exists(mysqli::class),
+        'pdo_mysql' => static fn () => in_array('mysql', PDO::getAvailableDrivers(), true),
+    ];
+    $results = [];
+    foreach ($checks as $name => $check) {
+        if (! extension_loaded($name)) {
+            continue;
+        }
+        try {
+            $results[$name] = [(bool) $check(), ''];
+        } catch (Throwable $e) {
+            $results[$name] = [false, $e->getMessage()];
+        }
+    }
+
+    return $results;
+}
+
+switch ($path) {
+    case '/selftest/report':
+        $result = json_decode((string) file_get_contents('php://input'), true);
+        $ok = is_array($result) && array_key_exists('ok', $result) ? $result['ok'] : false;
+        $status = match (true) { $ok === true => 'PASS', $ok === null => 'INFO', default => 'FAIL' };
+        $line = trim($status . ' ' . ($result['name'] ?? '?') . ' ' . ($result['detail'] ?? ''));
+        file_put_contents($log, $line . "\n", FILE_APPEND | LOCK_EX);
+        answer(['ok' => true]);
+
+    case '/selftest/done':
+        file_put_contents($log, "DONE $phase\n", FILE_APPEND | LOCK_EX);
+        answer(['ok' => true]);
+
+    case '/selftest/session-set':
+        session_start();
+        $_SESSION['n'] = (string) ($_GET['n'] ?? '');
+        answer(['ok' => true]);
+
+    case '/selftest/session-get':
+        session_start();
+        answer(['n' => $_SESSION['n'] ?? null]);
+
+    case '/selftest/remember':
+        setcookie('st_remember', (string) file_get_contents($tokenFile), [
+            'expires'  => time() + 30 * 86400,
+            'path'     => '/',
+            'httponly' => true,
+            'samesite' => 'Lax',
+        ]);
+        answer(['ok' => true]);
+
+    case '/selftest/remember-check':
+        answer(['ok' => ($_COOKIE['st_remember'] ?? null) === file_get_contents($tokenFile)]);
+
+    case '/selftest/upload':
+        $file = $_FILES['file'] ?? [];
+        $tmp = (string) ($file['tmp_name'] ?? '');
+        $bytes = is_uploaded_file($tmp) ? (string) file_get_contents($tmp) : '';
+        answer([
+            'ok'     => ($file['error'] ?? -1) === UPLOAD_ERR_OK && ($file['name'] ?? '') === 'report.pdf'
+                && strlen($bytes) === (int) ($_POST['size'] ?? -1) && fnv($bytes) === (int) ($_POST['fnv'] ?? -1)
+                && str_starts_with((string) realpath($tmp), (string) realpath("$base/temp")),
+            'size'   => strlen($bytes),
+            'error'  => $file['error'] ?? null,
+            'in_temp' => str_starts_with((string) realpath($tmp), (string) realpath("$base/temp")),
+        ]);
+
+    case '/selftest/form':
+        http_response_code(303);
+        header('Location: /selftest/after?a=' . rawurlencode((string) ($_POST['a'] ?? '')));
+        exit;
+
+    case '/selftest/after':
+        answer(['a' => $_GET['a'] ?? null, 'method' => $_SERVER['REQUEST_METHOD']]);
+
+    case '/selftest/file':
+        $file = "$base/data/selftest.bin";
+        if (! is_file($file)) {
+            $chunk = implode('', array_map('chr', range(0, 250)));
+            file_put_contents($file, substr(str_repeat($chunk, intdiv(1048576, 251) + 1), 0, 1048576));
+        }
+        header('Content-Type: application/octet-stream');
+        header('X-Noirapi-File: ' . $file);
+        exit;
+
+    case '/selftest/attachment':
+        $file = "$base/temp/selftest-download.txt";
+        file_put_contents($file, 'selftest ' . file_get_contents($tokenFile) . "\n");
+        header('Content-Type: application/octet-stream');
+        header('Content-Disposition: attachment; filename="selftest-download.txt"');
+        header('X-Noirapi-File: ' . $file);
+        exit;
+
+    case '/selftest/https':
+        $url = 'https://www.php.net/';
+        $code = 0;
+        $error = 'no curl';
+        if (extension_loaded('curl')) {
+            $curl = curl_init($url);
+            curl_setopt_array($curl, [CURLOPT_NOBODY => true, CURLOPT_TIMEOUT => 20, CURLOPT_RETURNTRANSFER => true]);
+            curl_exec($curl);
+            $code = (int) curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
+            $error = curl_error($curl);
+        }
+        $context = stream_context_create(['http' => ['method' => 'HEAD', 'timeout' => 20]]);
+        $stream = @file_get_contents($url, false, $context);
+        $status = $stream === false ? (error_get_last()['message'] ?? 'failed') : ($http_response_header[0] ?? '');
+        answer([
+            'ok'     => (! extension_loaded('curl') || ($code >= 200 && $code < 400)) && str_contains($status, ' 200'),
+            'curl'   => $code . ($error !== '' ? " $error" : ''),
+            'stream' => $status,
+            'ca'     => ini_get('curl.cainfo') . ' | ' . ini_get('openssl.cafile'),
+        ]);
+
+    case '/selftest/sqlite':
+        if (! extension_loaded('pdo_sqlite')) {
+            answer(['ok' => null, 'detail' => 'no pdo_sqlite in this build']);
+        }
+        $db = new PDO("sqlite:$base/data/selftest.sqlite");
+        $db->exec('CREATE TABLE IF NOT EXISTS runs (phase INTEGER NOT NULL)');
+        $db->prepare('INSERT INTO runs (phase) VALUES (?)')->execute([$phase]);
+        $first = (int) $db->query('SELECT COUNT(*) FROM runs WHERE phase = 1')->fetchColumn();
+        answer(['ok' => $first >= 1, 'phase 1 rows' => $first]);
+
+    case '/selftest/extensions':
+        answer(extensions("$base/temp"));
+}
+
+// the page (the shell's warm-up renders it too): the token is made once, in a fresh data folder (CI empties it)
+if (! is_file($tokenFile)) {
+    file_put_contents($tokenFile, bin2hex(random_bytes(8)));
+}
+$token = (string) file_get_contents($tokenFile);
+?>
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Self-test</title><link rel="stylesheet" href="/style.css?v=1"></head>
+<body>
+<h1>Self-test, phase <?= $phase ?></h1>
+<table id="out"></table>
+<script>
+const phase = <?= $phase ?>;
+const token = <?= json_encode($token) ?>;
+
+async function report(name, ok, detail = '') {
+    const row = document.getElementById('out').insertRow();
+    row.insertCell().textContent = ok === null ? 'INFO' : ok ? 'PASS' : 'FAIL';
+    row.insertCell().textContent = name + (detail ? ' — ' + detail : '');
+    await fetch('/selftest/report', {method: 'POST', body: JSON.stringify({name, ok, detail})});
+}
+
+async function check(name, test) {
+    try {
+        const result = await test();
+        await report(name, result.ok, JSON.stringify(result));
+    } catch (e) {
+        await report(name, false, String(e));
+    }
+}
+
+const json = async (url, options) => (await fetch(url, options)).json();
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+function fnv(bytes) {
+    let hash = 0x811c9dc5;
+    for (const byte of bytes) {
+        hash = Math.imul(hash ^ byte, 0x01000193) >>> 0;
+    }
+    return hash;
+}
+
+async function phaseOne() {
+    await check('session cookie', async () => {
+        const n = String(Math.random()).slice(2);
+        await fetch('/selftest/session-set?n=' + n);
+        return {ok: (await json('/selftest/session-get')).n === n};
+    });
+    await check('remember-me cookie set', async () => {
+        await fetch('/selftest/remember');
+        localStorage.setItem('selftest', token);
+        return json('/selftest/remember-check');
+    });
+    await check('upload (FormData, multipart, 300 KB)', async () => {
+        const bytes = new Uint8Array(300000).map((_, i) => (i * 7) & 255);
+        const form = new FormData();
+        form.append('file', new Blob([bytes], {type: 'application/pdf'}), 'report.pdf');
+        form.append('size', String(bytes.length));
+        form.append('fnv', String(fnv(bytes)));
+        return json('/selftest/upload', {method: 'POST', body: form});
+    });
+    await check('form POST, 303 redirect', async () => {
+        const response = await fetch('/selftest/form', {method: 'POST', body: new URLSearchParams({a: 'ä 1&2'})});
+        const body = await response.json();
+        return {
+            ok: response.redirected && new URL(response.url).pathname === '/selftest/after' && body.a === 'ä 1&2'
+                && body.method === 'GET',
+            status: response.status,
+        };
+    });
+    await check('file from PHP (X-Noirapi-File): whole 1 MB and a Range', async () => {
+        const whole = new Uint8Array(await (await fetch('/selftest/file')).arrayBuffer());
+        const response = await fetch('/selftest/file', {headers: {Range: 'bytes=1000-1999'}});
+        const part = new Uint8Array(await response.arrayBuffer());
+        return {
+            ok: whole.length === 1048576 && whole.every((b, i) => b === i % 251) && response.status === 206
+                && part.length === 1000 && part.every((b, i) => b === (1000 + i) % 251),
+            whole: whole.length,
+            status: response.status,
+            part: part.length,
+        };
+    });
+    await check('https from PHP (curl and streams)', () => json('/selftest/https'));
+    await check('SQLite', () => json('/selftest/sqlite'));
+    for (const [name, [ok, detail]] of Object.entries(await json('/selftest/extensions'))) {
+        await report('extension ' + name, ok, detail);
+    }
+    // a web page: the shell must hand it to the browser and keep this page
+    location.assign('https://example.com/');
+    await sleep(1500);
+    await report('web page opens outside, the window stays', location.pathname === '/');
+    // an attachment: the webview saves it (CI checks ~/Downloads)
+    const link = document.createElement('a');
+    link.href = '/selftest/attachment';
+    document.body.append(link);
+    link.click();
+    await sleep(3000);
+    await report('attachment requested', null);
+}
+
+async function phaseTwo() {
+    await check('remember-me cookie after a restart', () => json('/selftest/remember-check'));
+    await report('localStorage after a restart', localStorage.getItem('selftest') === token);
+    const session = (await json('/selftest/session-get')).n;
+    await report('session cookie after a restart', null, session ? 'kept' : 'gone');
+    await check('SQLite rows after a restart', () => json('/selftest/sqlite'));
+}
+
+(async () => {
+    try {
+        await (phase === 1 ? phaseOne() : phaseTwo());
+    } catch (e) {
+        await report('self-test', false, String(e));
+    }
+    await fetch('/selftest/done');
+})();
+</script>
+</body>
+</html>

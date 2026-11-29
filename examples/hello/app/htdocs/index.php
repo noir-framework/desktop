@@ -4,6 +4,13 @@
 
 declare(strict_types=1);
 
+// CI's test of the window (selftest.php): only when the app was started with NOIRAPI_SELFTEST=1 or 2
+if (in_array(getenv('NOIRAPI_SELFTEST'), ['1', '2'], true)) {
+    require __DIR__ . '/selftest.php';
+
+    return;
+}
+
 $rows = [
     'PHP'          => PHP_VERSION . (PHP_ZTS ? ' ZTS' : ' NTS') . ' ' . PHP_OS_FAMILY . ', SAPI ' . PHP_SAPI,
     'host'         => (string) ($_SERVER['HTTP_HOST'] ?? ''),
