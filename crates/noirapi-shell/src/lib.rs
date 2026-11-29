@@ -604,7 +604,7 @@ fn app_window<'a, M: tauri::Manager<Wry>>(
     // built hidden, on screen once its first page has loaded (present, reveal): WebView2 starting up is a blank window
     let mut builder = builder
         .theme(behaviour.theme)
-        .additional_browser_args(webview::BROWSER_ARGS)
+        .additional_browser_args(&webview::browser_args())
         .visible(false)
         .on_page_load(|window, payload| {
             if payload.event() == PageLoadEvent::Finished && window.label() == "main" {

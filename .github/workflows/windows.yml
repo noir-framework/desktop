@@ -133,8 +133,9 @@ jobs:
           Push-Location examples/hello/src-tauri
           npx --yes "@tauri-apps/cli@$env:TAURI_CLI_VERSION" icon ../assets/icon-source.png -o icons | Out-Null
           Pop-Location
-          cargo build --release -p hello --locked
-          Get-ChildItem target/release -Name | Select-String -Pattern '^(hello\.exe|noirapi\.dll|app\.phar|php)$'
+          # a debug build: only debug builds open DevTools (NOIRAPI_DEVTOOLS_PORT), which the window test drives
+          cargo build -p hello --locked
+          Get-ChildItem target/debug -Name | Select-String -Pattern '^(hello\.exe|noirapi\.dll|app\.phar|php)$'
 
       - uses: actions/setup-node@v5
         if: ${{ !cancelled() }}
@@ -159,10 +160,10 @@ jobs:
           $env:NOIRAPI_SELFTEST = '1'
           $webview = { Get-CimInstance Win32_Process -Filter "name='msedgewebview2.exe'" |
             Where-Object { $_.CommandLine -notmatch '--type=' } | ForEach-Object { "browser: $($_.CommandLine)" } }
-          # first without DevTools: does the window reach the app?
-          $plain = Start-Process target/release/hello.exe -PassThru
+          # WebView2's first start on a fresh machine stayed on the loading page (twice); a second start works
+          $plain = Start-Process target/debug/hello.exe -PassThru
           Start-Sleep 25
-          '== without DevTools (25 s)'
+          '== first start (25 s)'
           & $webview
           if (Test-Path "$base\logs\php.log") { Get-Content "$base\logs\php.log" }
           if (Test-Path $log) { Get-Content $log }
@@ -170,8 +171,8 @@ jobs:
           Get-Process msedgewebview2 -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
           Start-Sleep 3
           Remove-Item -Recurse -Force $base -ErrorAction SilentlyContinue
-          $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion --remote-debugging-port=9333'
-          $app = Start-Process target/release/hello.exe -PassThru
+          $env:NOIRAPI_DEVTOOLS_PORT = '9333'
+          $app = Start-Process target/debug/hello.exe -PassThru
           $done = $false
           foreach ($i in 1..120) {
             if ((Test-Path $log) -and (Select-String -Path $log -Pattern '^DONE 1' -Quiet)) { $done = $true; break }

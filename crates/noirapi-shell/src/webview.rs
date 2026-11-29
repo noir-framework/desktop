@@ -60,6 +60,22 @@ impl PageColors {
 pub const BROWSER_ARGS: &str =
     "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion";
 
+/// [`BROWSER_ARGS`], plus DevTools on `127.0.0.1:<port>` when `NOIRAPI_DEVTOOLS_PORT` says so, **in debug builds
+/// only**: a shipped app never opens it (anything on the PC could drive the signed-in window through it). For tests
+/// that drive the window, e.g. putting files from disk in a file input (the Windows CI). WebView2 157 ignored
+/// `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` once the app passed arguments of its own.
+#[must_use]
+pub fn browser_args() -> String {
+    devtools_args(cfg!(debug_assertions), std::env::var("NOIRAPI_DEVTOOLS_PORT").ok().as_deref())
+}
+
+fn devtools_args(debug: bool, port: Option<&str>) -> String {
+    match port.and_then(|port| port.trim().parse::<u16>().ok()) {
+        Some(port) if debug && port > 0 => format!("{BROWSER_ARGS} --remote-debugging-port={port}"),
+        _ => BROWSER_ARGS.to_string(),
+    }
+}
+
 /// The path the loading page requests on the app's scheme once it has painted (two animation frames): the shell
 /// answers it itself and puts the window on screen.
 pub const PAINTED_PATH: &str = "/__noirapi/painted";
@@ -488,6 +504,15 @@ pub const UPLOAD_SCRIPT: &str = r"(() => {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn devtools_open_only_in_debug_builds_and_only_when_asked() {
+        assert_eq!(devtools_args(true, Some("9333")), format!("{BROWSER_ARGS} --remote-debugging-port=9333"));
+        assert_eq!(devtools_args(false, Some("9333")), BROWSER_ARGS, "never in a release build");
+        assert_eq!(devtools_args(true, None), BROWSER_ARGS);
+        assert_eq!(devtools_args(true, Some("x --bad")), BROWSER_ARGS, "a port, nothing else");
+        assert_eq!(devtools_args(true, Some("0")), BROWSER_ARGS);
+    }
 
     #[test]
     fn files_are_sent_as_copies_in_memory() {
