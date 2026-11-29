@@ -249,7 +249,8 @@ fn a_multipart_upload_becomes_an_uploaded_file_in_temp() {
     assert_eq!(body["uploaded"], true);
     assert_eq!(body["month"], "2026-07");
     assert_eq!(body["same"], true, "the uploaded file holds the bytes sent");
-    let temp = fixture().root.join("data/temp");
+    // PHP reports the real path: on macOS the temp folder is under /var, a link to /private/var
+    let temp = fs::canonicalize(fixture().root.join("data/temp")).unwrap();
     assert_eq!(Path::new(body["tmp_dir"].as_str().unwrap()), temp, "upload_tmp_dir is the writable root's temp");
 }
 
