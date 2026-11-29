@@ -5,15 +5,17 @@
 #   PHP_PREFIX=~/php-zts                               the PHP of build/scripts/php-macos.sh (this default)
 #   SKIP_STAGE=1                                       reuse app.phar (only PHP and the shell again)
 #   TAURI="npx --yes @tauri-apps/cli@2.12.6"           the Tauri CLI (default: cargo tauri)
+#   PHP_EXTENSIONS="pdo_sqlite mbstring"              instead of desktop.conf's (CI builds hello with all of them)
 #   PUBLISHER=… COPYRIGHT=… APP_BUILD_X=… TAURI_CONFIG=… UNSEALED=1   as for build-linux.sh
 #
-# A first step of the port (docs/macos-port.md), for CI and testing, **not for shipping yet**: PHP's own libraries
-# stay Homebrew's (in /opt/homebrew), and the build is ad-hoc signed only (no Developer ID, no notarization).
+# A first step of the port (docs/macos-port.md), for CI and testing, **not for shipping yet**: it is ad-hoc signed
+# only (no Developer ID, no notarization), and PHP's libraries are built for the Mac it runs on (php-macos.sh).
 #
 #   1. <dir>/build/app.phar: the app staged and packed natively (stage-app.sh with this PHP; composer when the app has
 #      a composer.json)
 #   2. <dir>/build/php-macos (php/ once installed): libphp.dylib, PHP_EXTENSIONS (desktop.conf) from the extension
-#      dir, the CA bundle, no php.ini
+#      dir, the CA bundle, no php.ini, and in lib/ every library they load that is not the system's (Homebrew's),
+#      each import rewritten to @loader_path, so nothing outside the app is loaded (checked: otool -L)
 #   3. <dir>/build/frontend: the loading page; the app's icons when it has none yet
 #   4. <dir>/build/libnoirapi.dylib (crates/noirapi-php), its libphp import rewritten to @loader_path/php/libphp.dylib
 #      (the copy next to it, which the shell preloads by its full path)
@@ -28,10 +30,14 @@ SHELL_REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 DESKTOP=$(cd "${1:?usage: build-macos.sh <app desktop dir>}" && pwd)
 ENV_PUBLISHER=${PUBLISHER:-}
 ENV_COPYRIGHT=${COPYRIGHT:-}
+ENV_EXTENSIONS=${PHP_EXTENSIONS-unset}
 # shellcheck source=/dev/null
 source "$DESKTOP/desktop.conf"
 PUBLISHER=${ENV_PUBLISHER:-${PUBLISHER:-}}
 COPYRIGHT=${ENV_COPYRIGHT:-${COPYRIGHT:-}}
+if [ "$ENV_EXTENSIONS" != unset ]; then
+    PHP_EXTENSIONS=$ENV_EXTENSIONS
+fi
 if [ -z "$PUBLISHER" ]; then
     echo "no publisher: set PUBLISHER in $DESKTOP/desktop.conf or in the environment" >&2
     exit 1
@@ -60,7 +66,7 @@ PHP_OUT="$BUILD/php-macos"
 rm -rf "$PHP_OUT"
 mkdir -p "$PHP_OUT/ext"
 cp "$PHP_PREFIX/lib/libphp.dylib" "$PHP_OUT/"
-install_name_tool -id @rpath/libphp.dylib "$PHP_OUT/libphp.dylib"
+install_name_tool -id @loader_path/libphp.dylib "$PHP_OUT/libphp.dylib"
 EXT_DIR=$("$PHP_CONFIG" --extension-dir)
 for ext in ${PHP_EXTENSIONS:-}; do
     if [ ! -f "$EXT_DIR/$ext.so" ]; then
@@ -72,7 +78,67 @@ done
 # the CA bundle, for when the system's cannot be used (the shell prefers the system's: settings::ca_bundle)
 (cd "$SHELL_REPO/build/ca" && shasum -a 256 -c --quiet cacert.pem.sha256)
 cp "$SHELL_REPO/build/ca/cacert.pem" "$PHP_OUT/cacert.pem"
-find "$PHP_OUT" \( -name '*.dylib' -o -name '*.so' \) -print0 | xargs -0 codesign --force --sign -
+
+# The libraries libphp and the extensions load, and theirs, into php/lib/: every import that is not the system's
+# (/usr/lib, /System) is copied once and rewritten to @loader_path, relative to the file that imports it.
+imports() { # the libraries a file imports, without its own install name
+    local id
+    id=$(otool -D "$1" | sed -n 2p)
+    otool -L "$1" | tail -n +2 | awk '{ print $1 }' | grep -vxF -- "${id:-/none}" || true
+}
+local_path() { # file -> the @loader_path form of php/<rel>, from that file's folder
+    local from=$1 rel=$2
+    case "${from#"$PHP_OUT"/}" in
+        */*) echo "@loader_path/../$rel" ;; # in lib/ or ext/
+        *) echo "@loader_path/$rel" ;;     # libphp.dylib
+    esac
+}
+mkdir -p "$PHP_OUT/lib"
+queue=("$PHP_OUT/libphp.dylib")
+sources=("$PHP_PREFIX/lib/libphp.dylib")
+for ext in "$PHP_OUT"/ext/*.so; do
+    [ -f "$ext" ] || continue
+    queue+=("$ext")
+    sources+=("$EXT_DIR/$(basename "$ext")")
+done
+i=0
+while [ "$i" -lt "${#queue[@]}" ]; do
+    file=${queue[$i]}
+    source_dir=$(dirname "${sources[$i]}")
+    i=$((i + 1))
+    for import in $(imports "$file"); do
+        case "$import" in
+            /usr/lib/* | /System/*) continue ;;
+            @loader_path/*) from="$source_dir/${import#@loader_path/}" ;;
+            @rpath/* | @executable_path/*)
+                echo "$file imports $import: no rule for it here" >&2
+                exit 1 ;;
+            *) from=$import ;;
+        esac
+        name=$(basename "$import")
+        if [ "$name" = libphp.dylib ]; then
+            install_name_tool -change "$import" "$(local_path "$file" libphp.dylib)" "$file"
+            continue
+        fi
+        if [ ! -f "$PHP_OUT/lib/$name" ]; then
+            cp "$(realpath "$from")" "$PHP_OUT/lib/$name"
+            chmod u+w "$PHP_OUT/lib/$name"
+            install_name_tool -id "@loader_path/$name" "$PHP_OUT/lib/$name"
+            queue+=("$PHP_OUT/lib/$name")
+            sources+=("$from")
+        fi
+        if [ "$file" = "$PHP_OUT/lib/$name" ]; then
+            continue
+        fi
+        if [ "${file%/*}" = "$PHP_OUT/lib" ]; then
+            install_name_tool -change "$import" "@loader_path/$name" "$file"
+        else
+            install_name_tool -change "$import" "$(local_path "$file" "lib/$name")" "$file"
+        fi
+    done
+done
+echo "== php/lib: $(find "$PHP_OUT/lib" -type f | wc -l | tr -d ' ') libraries"
+find "$PHP_OUT" \( -name '*.dylib' -o -name '*.so' \) -print0 | xargs -0 codesign --force --sign - 2> /dev/null
 
 APP_NAME=$(sed -n 's/^ *"productName": *"\([^"]*\)".*/\1/p' "$DESKTOP/src-tauri/tauri.conf.json" | head -1)
 rm -rf "$BUILD/frontend"
@@ -95,9 +161,18 @@ if [ -z "$LINKED" ]; then
     echo "libnoirapi.dylib does not import libphp" >&2
     exit 1
 fi
-install_name_tool -change "$LINKED" @loader_path/php/libphp.dylib "$BUILD/libnoirapi.dylib"
+install_name_tool -id @loader_path/libnoirapi.dylib -change "$LINKED" @loader_path/php/libphp.dylib "$BUILD/libnoirapi.dylib"
 sign "$BUILD/libnoirapi.dylib"
-otool -L "$BUILD/libnoirapi.dylib" | sed -n 2,3p
+
+# nothing may be loaded from outside the app but the system's own libraries
+outside=$(find "$BUILD/libnoirapi.dylib" "$PHP_OUT" \( -name '*.dylib' -o -name '*.so' \) -print0 \
+    | xargs -0 -n1 sh -c 'otool -L "$0" | tail -n +2 | awk -v f="$0" "{ print f \": \" \$1 }"' \
+    | grep -vE ': (/usr/lib/|/System/|@loader_path/)' || true)
+if [ -n "$outside" ]; then
+    echo "libraries loaded from outside the app:" >&2
+    echo "$outside" >&2
+    exit 1
+fi
 
 cd "$BUILD"
 if [ -n "${UNSEALED:-}" ]; then
