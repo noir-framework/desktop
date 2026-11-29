@@ -6,6 +6,7 @@
 //!   the CLI SAPI) needed.
 //! - CHANGES 2026-11-28: `phar.require_hash=0`: `app.phar` has no signature any more (`build-phar.php`): PHP hashed
 //!   the whole archive on every request (~27 ms for 30 MB), while the shell checks its SHA-256 once at launch.
+//! - CHANGES 2026-11-29: [`ca_bundle`]: PHP's https calls failed on Windows (no CA bundle in php.net's build).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -60,6 +61,34 @@ pub fn bundled_extensions(dir: &Path) -> Vec<String> {
     names
 }
 
+/// The CA bundle the shell's own build puts next to PHP (`build/ca/cacert.pem`, Mozilla's roots from curl.se).
+pub const SHIPPED_CA_BUNDLE: &str = "cacert.pem";
+
+/// Where systems other than Windows keep their CA bundle, the first that exists wins: Debian, Ubuntu and Arch;
+/// Fedora and RHEL; openSUSE; macOS and Alpine.
+pub const SYSTEM_CA_BUNDLES: [&str; 4] = [
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/ssl/ca-bundle.pem",
+    "/etc/ssl/cert.pem",
+];
+
+/// The CA bundle PHP checks https servers against: the system's where it has one (kept up to date by it, with the
+/// roots an administrator added), else the one shipped in `php_dir`. `None` when there is neither: PHP's compiled-in
+/// defaults then apply.
+///
+/// On Windows only the shipped one, and only for curl (`curl.cainfo`): php.net's build has no CA bundle and its
+/// libcurl does not read Windows' certificate store, so every curl call to an https server failed (error 60, "unable
+/// to get local issuer certificate") while the http dev server worked. PHP's own streams (`file_get_contents`,
+/// `stream_socket_client`) already check against Windows' store there, roots a company added included, so
+/// `openssl.cafile` is left alone on Windows. Elsewhere both point at the bundle: the shell's libssl comes from the
+/// build system (Debian) and looks in Debian's place, which other distributions and macOS do not have.
+#[must_use]
+pub fn ca_bundle(php_dir: Option<&Path>, windows: bool, exists: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    let system = if windows { &[][..] } else { &SYSTEM_CA_BUNDLES[..] };
+    system.iter().map(PathBuf::from).chain(php_dir.map(|dir| dir.join(SHIPPED_CA_BUNDLE))).find(|path| exists(path))
+}
+
 /// An extension's name from its file name, as PHP's `extension=<name>` finds it: `php_<name>.dll` on Windows,
 /// `<name>.so` elsewhere.
 fn extension_name(file: &str, windows: bool) -> Option<&str> {
@@ -84,6 +113,28 @@ impl std::error::Error for StartError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn https_checks_against_the_system_bundle_else_the_shipped_one() {
+        let php = Path::new("/opt/app/php");
+        let shipped = php.join(SHIPPED_CA_BUNDLE);
+        let only = |paths: &'static [&'static str]| move |p: &Path| paths.iter().any(|q| Path::new(q) == p);
+
+        // Windows: never a system path, always the shipped bundle
+        let all = |_: &Path| true;
+        assert_eq!(ca_bundle(Some(php), true, all), Some(shipped.clone()));
+        // Linux and macOS: the system's first, in the listed order
+        assert_eq!(ca_bundle(Some(php), false, all), Some(PathBuf::from(SYSTEM_CA_BUNDLES[0])));
+        let fedora = only(&["/etc/pki/tls/certs/ca-bundle.crt", "/opt/app/php/cacert.pem"]);
+        assert_eq!(ca_bundle(Some(php), false, fedora), Some(PathBuf::from("/etc/pki/tls/certs/ca-bundle.crt")));
+        let mac = only(&["/etc/ssl/cert.pem"]);
+        assert_eq!(ca_bundle(Some(php), false, mac), Some(PathBuf::from("/etc/ssl/cert.pem")));
+        // no system bundle: the shipped one; neither: PHP's own defaults
+        let shipped_only = only(&["/opt/app/php/cacert.pem"]);
+        assert_eq!(ca_bundle(Some(php), false, shipped_only), Some(shipped));
+        assert_eq!(ca_bundle(Some(php), true, |_: &Path| false), None);
+        assert_eq!(ca_bundle(None, true, all), None);
+    }
 
     #[test]
     fn loads_every_extension_the_build_bundled() {

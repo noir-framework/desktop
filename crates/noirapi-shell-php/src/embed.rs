@@ -140,7 +140,7 @@ impl EmbedOptions {
     }
 
     /// Every setting PHP starts with, in order (PHP keeps the last of a name): the shell's defaults, the extensions,
-    /// the writable folders, OPcache's place, the app's.
+    /// the writable folders, OPcache's place, the CA bundle for https ([`crate::settings::ca_bundle`]), the app's.
     ///
     /// OPcache, on Windows, keeps its memory in a mapping named per user and PHP build, so two installs running at once
     /// (two apps on the shell, two copies of one) would find each other's, mapped at another address, and PHP stops
@@ -163,6 +163,12 @@ impl EmbedOptions {
         if cfg!(windows) {
             settings.push(format!("opcache.cache_id={}", self.cache_id()));
             settings.push("opcache.file_cache_fallback=1".to_string());
+        }
+        if let Some(ca) = crate::settings::ca_bundle(self.php_dir.as_deref(), cfg!(windows), Path::is_file) {
+            settings.push(path_setting("curl.cainfo", &ca));
+            if !cfg!(windows) {
+                settings.push(path_setting("openssl.cafile", &ca));
+            }
         }
         settings.extend(self.settings.iter().cloned());
 

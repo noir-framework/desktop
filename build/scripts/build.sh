@@ -73,6 +73,10 @@ if [ -z "${SKIP_STAGE:-}" ]; then
     docker run --rm "${LIMITS[@]}" "${HOST_IDS[@]}" -e EXTENSIONS="${PHP_EXTENSIONS:-}" -v "$DESKTOP/build/php-win:/out" "$PHP_IMAGE"
     # an older build's layout (php8ts.dll next to the exe): gone, the exe imports nothing of PHP now
     rm -f "$DESKTOP/build/php8ts.dll"
+    # the CA bundle PHP's https calls check servers with (php.net's PHP ships none: curl error 60), checked here and
+    # by the integrity list once installed; the shell points curl.cainfo and openssl.cafile at it
+    (cd "$SHELL_REPO/build/ca" && sha256sum -c --quiet cacert.pem.sha256)
+    cp "$SHELL_REPO/build/ca/cacert.pem" "$DESKTOP/build/php-win/cacert.pem"
 
     # staging runs the app's PHP, Composer and PRE_STAGE (npm), so it runs in a capped container too: as the host user,
     # with the repos at their host paths (the parent read-only, for path repositories; the app and its desktop dir

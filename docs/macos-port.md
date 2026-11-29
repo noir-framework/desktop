@@ -36,12 +36,18 @@ compile almost as is; these are the places that are Linux-specific and need a ma
 | `crates/noirapi-shell/src/lib.rs`, `downloads` | the XDG folder, else `~/Downloads` / `~/Documents` | Tauri's `download_dir()` / `document_dir()` are `~/Downloads` / `~/Documents`: likely fine as is |
 | `lib.rs`, `cloak` / `present` | no cloaking: the window stays hidden until the loading page has painted | **check** that a hidden `WKWebView` still renders and sends `/__noirapi/painted` (a hidden window may throttle `requestAnimationFrame`); `REVEAL_TIMEOUT` (3 s) is the fallback either way |
 | `crates/noirapi-shell-php/src/data.rs` | `secret.key` as a 0600 file | the same, or the Keychain: **a decision for the owner** (below) |
+| `crates/noirapi-shell-php/src/settings.rs`, `ca_bundle` | the system's CA bundle (Linux paths, `/etc/ssl/cert.pem` included), else the shipped `php/cacert.pem`, for `curl.cainfo` and `openssl.cafile` | `/etc/ssl/cert.pem` is macOS's: it holds the system roots, but **not** roots added to the Keychain (a company's). **check** an https call with curl and with `file_get_contents`, and decide with the owner whether Keychain roots matter (then: export them at start, or curl's native CA option with a libcurl built against the Secure Transport / Apple SecTrust backend) |
 | `crates/noirapi-shell-php/src/integrity.rs` | no share modes (Linux has none) | the same. A signed `.app` is checked by Gatekeeper at first launch only, so the shell's own check still matters |
 
 Things that should carry over unchanged: `loopback.rs` (token cookie, `Host` check, the app's own port), the
 `http://app.localhost/...` → loopback rebase for OAuth (`webview::on_loopback`), `free_path`, `data.rs`'s folders, the
 PHP thread pool (its 16 MB stack is set explicitly, so macOS's 512 KB default for threads does not matter), OPcache's
 file cache, `X-Noirapi-File`.
+
+**https from PHP needs a CA bundle on every system** (found on Windows on 2026-11-29: php.net's build ships none, and
+every curl call to an https server failed with error 60 in production while tests against an http dev server passed).
+The shell sets it (`settings::ca_bundle`, `build/ca/cacert.pem`, `docs/windows-notes.md`). On the Mac, test the
+app's real https calls (OAuth token, API) against an https server, not only an http dev server.
 
 ## What macOS will need
 

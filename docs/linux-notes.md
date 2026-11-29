@@ -58,6 +58,14 @@ restart), `303` after POST, multipart forms with files, `fetch` with `FormData`,
   `posix_isatty()`); `gmp` and `soap` exist as extensions. Staging turns Composer's platform check off, so an
   extension in `composer.json` that no code calls is not needed at runtime.
 - **Message boxes** (`alert.rs`) only go to stderr on Linux so far: a desktop user sees none of them.
+- **CA certificates for https.** The shell's `libssl` and `libcurl` come from Debian 12 (`php/lib`) and look for
+  certificates where Debian keeps them; Fedora/RHEL, openSUSE and others keep them elsewhere. So the shell sets
+  `curl.cainfo` and `openssl.cafile` to the system's bundle, the first that exists of `/etc/ssl/certs/ca-certificates.crt`
+  (Debian, Ubuntu, Arch), `/etc/pki/tls/certs/ca-bundle.crt` (Fedora, RHEL), `/etc/ssl/ca-bundle.pem` (openSUSE),
+  `/etc/ssl/cert.pem` (macOS, Alpine), else `php/cacert.pem`, which every build ships (`build/ca/`,
+  `settings::ca_bundle`). The system's comes first: the distribution keeps it current, with roots an administrator
+  added. Not yet checked with an https call on another distribution (the Linux tests signed in against an http
+  development server).
 - WebKitGTK under WSLg drew the loading page, the app and the PDF viewer without `WEBKIT_DISABLE_DMABUF_RENDERER`.
 
 ## The app's Windows address on Linux
@@ -157,6 +165,8 @@ the app, run a self-test, screenshots) for every build, and a real desktop (Hype
 with Ubuntu/Fedora ISOs) once before a release, for the file manager, keyring, Wayland and scaling.
 
 ## Still to do for a Linux release
+
+- An https call from PHP on each distribution of the test matrix (the CA bundle above).
 
 - Compile on Ubuntu 22.04 (both images) for the widest reach; .rpm and AppImage from the same build.
 - The Docker test matrix (Ubuntu 22.04/24.04, Debian 12/13, Fedora, Rocky 10, Arch): install, start, self-test.

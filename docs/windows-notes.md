@@ -84,3 +84,14 @@ What building and checking the shell on Windows 11 (WebView2, PHP 8.5.13 thread-
   `eagerness: "immediate"` were also taken out before any prefetch started.
 - To capture what a window shows, `PrintWindow(hwnd, dc, PW_RENDERFULLCONTENT)` includes WebView2's content; a screen
   copy would capture whatever window is on top.
+- **https from PHP's curl failed (2026-11-29).** php.net's Windows build ships no CA bundle and its libcurl does not
+  read Windows' certificate store, so every curl call to an https server failed: error 60, "SSL certificate OpenSSL
+  verify result: unable to get local issuer certificate (20)" (or "self-signed certificate in certificate chain (19)",
+  depending on the chain the server sends). An app's OAuth token request got nothing back in production. Tests never
+  saw it: they ran against an http development server. PHP's own streams (`file_get_contents('https://…')`) did work:
+  PHP's openssl checks against Windows' store when `openssl.cafile` is empty. The shell now ships `php\cacert.pem`
+  (`build/ca/`) and sets only `curl.cainfo` to it on Windows, so streams keep Windows' store and the roots a company
+  added there. Checked through the shell's embedded PHP (`probe.exe`): with the bundle, 6/6 curl calls to an https
+  host returned 200, in parallel too; without it, 6/6 failed with error 60. An app that must trust a root only
+  Windows' store has (a company's TLS inspection) can add `CURLSSLOPT_NATIVE_CA` to its curl calls, or point
+  `curl.cainfo` elsewhere with `ShellConfig::setting`.

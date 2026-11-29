@@ -62,6 +62,7 @@ Its `Cargo.toml` takes `noirapi-shell = { path = "../../../noirapi-desktop/crate
   app.phar                        the app, prebuilt; checked (no phar signature: see Pieces, build-phar.php)
   php\php8ts.dll                  the official thread-safe PHP; checked
   php\license.txt                 PHP's licence; checked
+  php\cacert.pem                  the CA bundle PHP's curl checks https servers with (build/ca); checked
   php\<lib>.dll                   the DLLs the extensions load (libsqlite3, libssl-3-x64, …); checked
   php\ext\php_<name>.dll          desktop.conf's PHP_EXTENSIONS, every one loaded; checked
   uninstall.exe                   written by the installer
@@ -154,6 +155,7 @@ its `PRE_STAGE` such as an npm build, the phar) runs in one too (`build/docker/s
 | `build/templates/windows/hooks.nsh` | installer hooks: install in the per-user default when the remembered folder is in the temp folder; install Microsoft Edge WebView2 when it is missing; clear an older version's `php\` before installing, and on uninstall; remove the app data's long paths (OPcache's file cache) that Tauri's uninstaller cannot (*The installer*) |
 | `build/scripts/tauri-config.php` | the installer settings every app gets (per-user, the hooks, Tauri's WebView2 step off), under the app's own, then the publisher, then a caller's `TAURI_CONFIG` |
 | `build/docker/tauri.Dockerfile` | Rust 1.99.1, cargo-xwin, Tauri CLI 2.12.6, NSIS 3.11, the PHP 8.5.13 Windows devel pack (headers, `php8ts.lib`: `PHP_DEVEL_DIR`), Debian's `libphp8.4-embed` for the Linux tests, and the gate's tools (rustfmt, clippy, cargo-deny, cargo-machete, cargo-outdated, WebKitGTK, php-cli) |
+| `build/ca/` | `cacert.pem`, the CA bundle (Mozilla's roots from curl.se, pinned by date and SHA-256; `update.sh <date>` replaces it). Every build copies it into the app's `php/`. php.net's Windows PHP ships none, and its curl does not read Windows' certificate store: every https call through curl failed (error 60) until the shell set `curl.cainfo` (`settings::ca_bundle`) |
 | `build/docker/php.Dockerfile` | the official PHP 8.5.13 **thread-safe** x64 build (sha256-checked); `php-pick.sh` copies `php8ts.dll` and an app's `PHP_EXTENSIONS` with the DLLs each one loads; the shell loads every extension found there |
 | `build/scripts/stage-app.sh` | stages an app (`desktop.conf`), production `vendor/`, the router, the config, `noirapi prebuild`, `app.phar`, `build-id` |
 | `build/scripts/build-phar.php` | the archive whose stub is the router, **without a phar signature**: PHP would check one by hashing the whole archive on every request (~27 ms for 30 MB, against ~1.2 ms without); the shell's launch check (`build/integrity`) covers the file instead, and PHP runs with `phar.require_hash=0` |
@@ -183,7 +185,7 @@ its `PRE_STAGE` such as an npm build, the phar) runs in one too (`build/docker/s
    of PHP is loaded. ~75 ms for 18 files (the first start after installing takes longer: Windows Defender scans
    the new files then, which it would do when PHP loads them anyway).
 3. It starts PHP **inside its own process** on a thread of its own: `php\php8ts.dll` and then `noirapi.dll` (next to
-   the exe), each loaded by its full path, so `noirapi.dll`'s import is that `php8ts.dll`; every `-d` setting as before (no php.ini), the extensions in `php\ext\` (their DLLs found through `php\`,
+   the exe), each loaded by its full path, so `noirapi.dll`'s import is that `php8ts.dll`; every `-d` setting as before (no php.ini; `curl.cainfo` is `php\cacert.pem`, so https works from curl), the extensions in `php\ext\` (their DLLs found through `php\`,
    the DLL search folder), `upload_tmp_dir` in `temp\`. `getenv()` answers `CONFIG`, `NOIRAPI_DATA`, `NOIRAPI_LAUNCH_ID` (random for each start of the app: noirapi's
    `LaunchLock` asks for the password again after a restart when the app wants that) and the secret in
    the variable the app names (default `NOIRAPI_SECRET_KEY`); none of it is in the process environment or `$_SERVER`.

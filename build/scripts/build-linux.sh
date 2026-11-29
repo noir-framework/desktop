@@ -64,6 +64,9 @@ echo "== PHP for Linux [${PHP_EXTENSIONS:-}] -> build/php-linux"
 rm -rf "$DESKTOP/build/php-linux"
 mkdir -p "$DESKTOP/build/php-linux"
 docker run --rm "${LIMITS[@]}" "${HOST_IDS[@]}" -e EXTENSIONS="${PHP_EXTENSIONS:-}" -v "$DESKTOP/build/php-linux:/out" "$PHP_IMAGE"
+# the CA bundle, for a system without one of its own (the shell prefers the system's: settings::ca_bundle)
+(cd "$SHELL_REPO/build/ca" && sha256sum -c --quiet cacert.pem.sha256)
+cp "$SHELL_REPO/build/ca/cacert.pem" "$DESKTOP/build/php-linux/cacert.pem"
 
 APP_NAME=$(sed -n 's/^ *"productName": *"\([^"]*\)".*/\1/p' "$DESKTOP/src-tauri/tauri.conf.json" | head -1)
 rm -rf "$DESKTOP/build/frontend"

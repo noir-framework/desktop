@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **https from PHP works on Windows.** php.net's PHP for Windows ships no CA bundle and its curl does not read Windows'
+  certificate store, so every curl call to an https server failed (error 60), e.g. an app's OAuth token request in
+  production; tests used an http dev server. Every build now ships `php/cacert.pem` (`build/ca/`: Mozilla's roots
+  from curl.se, 2026-11-05, pinned by SHA-256; `build/ca/update.sh <date>` updates it), covered by the integrity list.
+  The shell sets `curl.cainfo` to it on Windows (PHP's own streams keep Windows' store), and on Linux (and macOS)
+  `curl.cainfo` and `openssl.cafile` to the system's bundle, else the shipped one (`settings::ca_bundle`). Checked on
+  Windows through the embedded PHP: 6/6 https calls with it, 0/6 without. An app's own `ShellConfig::setting` still wins.
 - **Installer: no more installs into the temp folder by mistake.** Tauri's installer reuses the folder of the last
   install of the same `productName` unless `/D=` is given; after a scripted test install into `%TEMP%`, a plain
   (also silent) install went there too. The hooks (`NOIRAPI_INSTALL_DIR`) now install in `%LOCALAPPDATA%\<productName>`

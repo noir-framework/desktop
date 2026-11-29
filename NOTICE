@@ -25,3 +25,6 @@ SOFTWARE.
 
 PHP for Windows (build/php-win of each app, from windows.php.net) is distributed under its
 own licence, shipped as php\license.txt.
+
+build/ca/cacert.pem (php/cacert.pem in each app) is the CA certificate bundle published by curl.se, extracted from
+Mozilla's certdata.txt, under the Mozilla Public License 2.0: https://curl.se/docs/caextract.html
