@@ -140,6 +140,19 @@ jobs:
           Get-FileHash $pdf, $bytes -Algorithm SHA256 | Format-Table Hash, Path -AutoSize | Out-String -Width 300
 
           $env:NOIRAPI_SELFTEST = '1'
+          $webview = { Get-CimInstance Win32_Process -Filter "name='msedgewebview2.exe'" |
+            Where-Object { $_.CommandLine -notmatch '--type=' } | ForEach-Object { "browser: $($_.CommandLine)" } }
+          # first without DevTools: does the window reach the app?
+          $plain = Start-Process target/release/hello.exe -PassThru
+          Start-Sleep 25
+          '== without DevTools (25 s)'
+          & $webview
+          if (Test-Path "$base\logs\php.log") { Get-Content "$base\logs\php.log" }
+          if (Test-Path $log) { Get-Content $log }
+          Stop-Process -Id $plain.Id -Force -ErrorAction SilentlyContinue
+          Get-Process msedgewebview2 -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          Start-Sleep 3
+          Remove-Item -Recurse -Force $base -ErrorAction SilentlyContinue
           $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion --remote-debugging-port=9333'
           $app = Start-Process target/release/hello.exe -PassThru
           $done = $false
@@ -159,7 +172,9 @@ jobs:
             }
           }
           if (-not $done) {
-            '== the window, as DevTools sees it'
+            '== with DevTools'
+            & $webview
+            netstat -ano | Select-String ':9333'
             node .github/scripts/cdp-picked-files.mjs 9333 --inspect
           }
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
