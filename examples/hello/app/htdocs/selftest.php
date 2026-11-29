@@ -15,6 +15,9 @@
  *   PHP's of the saved upload. A picked file is not built in memory, and that matters: WebView2 lost the bytes of
  *   picked files (Windows, the shell's UPLOAD_SCRIPT) while in-memory ones arrived whole.
  *
+ * - phase 3, the close tests (.github/scripts/close-tests.ps1): the page runs no checks; the driver opens a document
+ *   window (/selftest/document) or starts a long request (/selftest/sleep) over DevTools, then closes the window
+ *
  * Each phase ends with "DONE <phase>".
  */
 
@@ -265,6 +268,17 @@ switch ($path) {
 
     case '/selftest/extensions':
         answer(extensions("$base/temp"));
+
+    // a request still running when the window closes (phase 3)
+    case '/selftest/sleep':
+        sleep(min(120, max(1, (int) ($_GET['s'] ?? 60))));
+        answer(['slept' => true]);
+
+    // a page for a document window (phase 3): its title tells the window apart
+    case '/selftest/document':
+        echo '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Selftest document</title></head>'
+            . '<body><h1>A document</h1></body></html>';
+        exit;
 }
 
 // the page (the shell's warm-up renders it too): the token is made once, in a fresh data folder (CI empties it)
@@ -422,7 +436,11 @@ async function phaseTwo() {
 
 (async () => {
     try {
-        await (phase === 1 ? phaseOne() : phaseTwo());
+        if (phase === 1) {
+            await phaseOne();
+        } else if (phase === 2) {
+            await phaseTwo();
+        }
     } catch (e) {
         await report('self-test', false, String(e));
     }

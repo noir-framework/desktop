@@ -7,7 +7,9 @@
 #      (the gate runs them on Linux, and only compiles for Windows); then examples/hello built natively and started
 #      with DevTools open: its self-test (examples/hello/app/htdocs/selftest.php), and files from disk put in the
 #      page as a person picking them would (DOM.setFileInputFiles), uploaded by fetch, XHR and a plain form, each
-#      checked by SHA-256 in the page against PHP's of the saved upload
+#      checked by SHA-256 in the page against PHP's of the saved upload; then the close tests
+#      (.github/scripts/close-tests.ps1): the window closed idle, busy, starting and with a document window open, and
+#      the process must end each time
 #
 # Not here: the NSIS installer and the integrity seal (build.sh builds those in Docker); the window runs unsealed.
 name: Windows
@@ -206,6 +208,12 @@ jobs:
           if (Test-Path $log) { Get-Content $log } else { '(no selftest.log: the self-test page never ran)' }
           if (-not $done) { throw 'the self-test did not finish' }
           if (Select-String -Path $log -Pattern '^FAIL' -Quiet) { throw 'the self-test has failures' }
+
+      # a process once outlived its window: each situation must end the process, with PHP stopped
+      - name: Close tests (the process ends with its window)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        run: ./.github/scripts/close-tests.ps1 -Exe target/debug/hello.exe -Base "$env:LOCALAPPDATA\org.noirapi.hello" -Out smoke
 
       - name: Upload the run's log and screenshot
         if: always()

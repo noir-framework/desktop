@@ -4,8 +4,8 @@
 
 declare(strict_types=1);
 
-// CI's test of the window (selftest.php): only when the app was started with NOIRAPI_SELFTEST=1 or 2
-if (in_array(getenv('NOIRAPI_SELFTEST'), ['1', '2'], true)) {
+// CI's test of the window (selftest.php): only when the app was started with NOIRAPI_SELFTEST=1, 2 or 3
+if (in_array(getenv('NOIRAPI_SELFTEST'), ['1', '2', '3'], true)) {
     require __DIR__ . '/selftest.php';
 
     return;
