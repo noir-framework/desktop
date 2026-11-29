@@ -150,8 +150,9 @@ jobs:
           rm -rf "$base" ~/Downloads/selftest-download*.txt
           phase() { # start the app with NOIRAPI_SELFTEST=<phase>, wait for the page's "DONE <phase>", quit it
             if [ "$1" = 1 ]; then # under lldb: a crash prints every thread's stack
-              lldb --batch -o "settings set target.env-vars NOIRAPI_SELFTEST=1" -o run -k "thread backtrace all" \
-                -k "image list" -k "quit 1" -- "$app/Contents/MacOS/hello" > "smoke/selftest-$1.out" 2>&1 &
+              lldb --batch -o "settings set target.env-vars NOIRAPI_SELFTEST=1" -o run -k "register read" \
+                -k 'image lookup -a $lr' -k 'memory read -fA -c 64 $sp' -k "thread backtrace all" \
+                -k "quit 1" -- "$app/Contents/MacOS/hello" > "smoke/selftest-$1.out" 2>&1 &
             else
               NOIRAPI_SELFTEST=$1 "$app/Contents/MacOS/hello" > "smoke/selftest-$1.out" 2>&1 &
             fi

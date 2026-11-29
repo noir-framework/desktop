@@ -185,6 +185,20 @@ switch ($path) {
         header('X-Noirapi-File: ' . $file);
         exit;
 
+    case '/selftest/dns':
+        $ip = gethostbyname('www.php.net');
+        answer(['ok' => $ip !== 'www.php.net', 'ip' => $ip]);
+
+    case '/selftest/tcp':
+        $socket = @fsockopen('www.php.net', 80, $code, $message, 20);
+        answer(['ok' => $socket !== false, 'error' => $socket === false ? "$code $message" : '']);
+
+    case '/selftest/http-stream':
+        $context = stream_context_create(['http' => ['method' => 'HEAD', 'timeout' => 20, 'follow_location' => 0]]);
+        $stream = @file_get_contents('http://www.php.net/', false, $context);
+        $status = $http_response_header[0] ?? (error_get_last()['message'] ?? 'failed');
+        answer(['ok' => str_contains($status, 'HTTP/'), 'status' => $status]);
+
     case '/selftest/https-stream':
         $context = stream_context_create(['http' => ['method' => 'HEAD', 'timeout' => 20]]);
         $stream = @file_get_contents('https://www.php.net/', false, $context);
@@ -304,12 +318,15 @@ async function phaseOne() {
             part: part.length,
         };
     });
-    await check('https from PHP: streams (openssl)', () => json('/selftest/https-stream'));
-    await check('https from PHP: curl', () => json('/selftest/https-curl'));
     await check('SQLite', () => json('/selftest/sqlite'));
     for (const [name, [ok, detail]] of Object.entries(await json('/selftest/extensions'))) {
         await report('extension ' + name, ok, detail);
     }
+    await check('DNS from PHP', () => json('/selftest/dns'));
+    await check('TCP from PHP', () => json('/selftest/tcp'));
+    await check('http from PHP: streams', () => json('/selftest/http-stream'));
+    await check('https from PHP: streams (openssl)', () => json('/selftest/https-stream'));
+    await check('https from PHP: curl', () => json('/selftest/https-curl'));
     // a web page: the shell must hand it to the browser and keep this page
     location.assign('https://example.com/');
     await sleep(1500);
