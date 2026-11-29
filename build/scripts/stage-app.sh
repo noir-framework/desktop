@@ -139,6 +139,6 @@ echo "== app.phar"
 {
     date -u +%Y%m%dT%H%M%SZ
     git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || true
-} | paste -sd'-' > "$DESKTOP/build/build-id"
+} | paste -sd'-' - > "$DESKTOP/build/build-id"
 
 echo "== staged: $(du -sh "$OUT" | cut -f1), $(find "$OUT" -type f | wc -l) files, build $(cat "$DESKTOP/build/build-id")"
