@@ -9,6 +9,9 @@
 #   4. examples/hello as a .app (build/scripts/build-macos.sh) with every extension PHP was built with, their
 #      libraries inside the app; started: PHP must load them all and answer its first page; then with a changed
 #      app.phar and a planted extension: the launch check must refuse both
+#   5. the self-test in the real window (examples/hello's selftest.php), over two starts: uploads, a 303 after a POST,
+#      files from PHP (whole and a Range), an attachment saved to ~/Downloads, a web page handed to the browser,
+#      session and remember-me cookies and localStorage across a restart, https from PHP, SQLite, every extension
 # Next, as the port lands: examples/probe and its self-test.
 name: macOS
 
@@ -123,6 +126,68 @@ jobs:
           echo "== php.log"; cat smoke/php.log 2> /dev/null || echo "(none)"
           grep -q '\] 200 GET ' smoke/php.log
           if grep -iE 'warning|unable to load|fatal' smoke/php.log; then exit 1; fi
+
+      - name: Self-test in the window (examples/hello/app/htdocs/selftest.php)
+        run: |
+          app=$(ls -d examples/hello/dist/*.app)
+          base="$HOME/Library/Application Support/org.noirapi.hello"
+          rm -rf "$base" ~/Downloads/selftest-download*.txt
+          phase() { # start the app with NOIRAPI_SELFTEST=<phase>, wait for the page's "DONE <phase>", quit it
+            if [ "$1" = 1 ]; then # under lldb: a crash prints every thread's stack
+              lldb --batch -o "settings set target.env-vars NOIRAPI_SELFTEST=1" -o run -k "register read" \
+                -k 'image lookup -a $lr' -k 'memory read -fA -c 64 $sp' -k "thread backtrace all" \
+                -k "quit 1" -- "$app/Contents/MacOS/hello" > "smoke/selftest-$1.out" 2>&1 &
+            else
+              NOIRAPI_SELFTEST=$1 "$app/Contents/MacOS/hello" > "smoke/selftest-$1.out" 2>&1 &
+            fi
+            local pid=$!
+            for _ in $(seq 120); do
+              grep -q "^DONE $1" "$base/selftest.log" 2> /dev/null && break
+              kill -0 "$pid" 2> /dev/null || break
+              # the page's web link: the browser opens (proof the shell handed it over); quit it, as it covers the
+              # window and WebKit pauses a hidden page's timers
+              if pgrep -x Safari > /dev/null; then
+                screencapture -x "smoke/browser-$1.png" || true
+                echo "PASS web page handed to the browser (Safari opened)" >> "$base/selftest.log"
+                osascript -e 'quit app "Safari"' 2> /dev/null || pkill -x Safari || true
+              fi
+              sleep 1
+            done
+            sleep 2
+            screencapture -x "smoke/selftest-$1.png" || true
+            cp "$base/logs/php.log" "smoke/php-selftest-$1.log" 2> /dev/null || true
+            if ! kill -0 "$pid" 2> /dev/null; then
+              local status=0
+              wait "$pid" || status=$?
+              echo "FAIL phase $1: the app ended by itself (exit status $status)" >> "$base/selftest.log"
+              sleep 10 # macOS writes its crash report a few seconds later
+              return
+            fi
+            # quit as a person does (Cmd-Q), so WebKit keeps its cookies; killed only if that does not work
+            osascript -e 'quit app "Noirapi Hello"' || true
+            for _ in $(seq 15); do
+              kill -0 "$pid" 2> /dev/null || break
+              sleep 1
+            done
+            kill "$pid" 2> /dev/null && echo "INFO phase $1: the app did not quit, killed" >> "$base/selftest.log"
+            wait "$pid" 2> /dev/null || true
+          }
+          phase 1
+          if grep -qs selftest ~/Downloads/selftest-download.txt; then
+            echo "PASS attachment saved to ~/Downloads" >> "$base/selftest.log"
+          else
+            echo "FAIL attachment saved to ~/Downloads ($(ls ~/Downloads | tr '\n' ' '))" >> "$base/selftest.log"
+          fi
+          grep -q '^PASS web page handed to the browser' "$base/selftest.log" \
+            || echo "FAIL web page handed to the browser (no browser opened)" >> "$base/selftest.log"
+          phase 2
+          cp "$base/selftest.log" smoke/
+          cp ~/Library/Logs/DiagnosticReports/hello* smoke/ 2> /dev/null || true
+          ls smoke
+          cat smoke/selftest.log
+          grep -q '^DONE 1' smoke/selftest.log
+          grep -q '^DONE 2' smoke/selftest.log
+          if grep -q '^FAIL' smoke/selftest.log; then exit 1; fi
 
       - name: The launch check refuses a changed app
         run: |

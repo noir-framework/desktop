@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **macOS: the real window is tested.** The macOS CI runs a self-test in the app's own window over two starts:
+  - uploads, a POST with a 303, files from PHP whole and in a Range;
+  - an attachment saved to `~/Downloads`, a web link handed to the browser;
+  - cookies, localStorage and SQLite across a restart;
+  - https from PHP, and all 17 extensions at work.
+
+  All pass. Two fixes came out of it:
+  - web links and "show download" now use `open` and `open -R` on macOS (they called Linux's `xdg-open`);
+  - PHP for macOS is now linked with a two-level namespace. With PHP's default flat namespace, `openssl.so` called
+    Apple's BoringSSL, which WebKit loads, and the first https call crashed the app.
 - **Services: an app's own threads that call its PHP** (`ShellConfig::service`, `noirapi-shell-php`'s `service`
   module), e.g. an app's built-in connector to a desktop program, connected while the app runs. Each starts once PHP
   is up. `Service::call` runs a request in the app's PHP with `X-Noirapi-Shell` set to a per-launch token, which PHP

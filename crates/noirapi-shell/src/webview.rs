@@ -257,12 +257,14 @@ fn is_this_pc(host: &str) -> bool {
         || host.starts_with("127.")
 }
 
-/// Hands a web address or `mailto:` to Windows (the default browser or mail program). Only [`Target::Outside`] URLs
-/// get here: http(s) or mailto, checked by [`target`].
+/// Hands a web address or `mailto:` to the system (the default browser or mail program): `explorer` on Windows, `open`
+/// on macOS, `xdg-open` on Linux. Only [`Target::Outside`] URLs get here: http(s) or mailto, checked by [`target`].
 pub fn open_outside(url: &Url) {
     #[cfg(windows)]
     let _ = std::process::Command::new("explorer").arg(url.as_str()).spawn();
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(url.as_str()).spawn();
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     let _ = std::process::Command::new("xdg-open").arg(url.as_str()).spawn();
 }
 
@@ -290,7 +292,7 @@ pub fn free_path(dir: &Path, name: &std::ffi::OsStr, exists: impl Fn(&Path) -> b
     (2..10_000).map(|n| dir.join(format!("{stem} ({n}){ext}"))).find(|path| !exists(path)).unwrap_or(first)
 }
 
-/// Shows a finished download selected in Explorer (Linux: the file manager). `/select,"<path>"` as Explorer reads it: Rust would quote the
+/// Shows a finished download selected in Explorer (macOS: Finder; Linux: the file manager). `/select,"<path>"` as Explorer reads it: Rust would quote the
 /// whole argument (`"/select,C:\…"`) when the path has a space, and Explorer then opened Documents instead.
 pub fn show_download(path: &Path) {
     #[cfg(windows)]
@@ -298,9 +300,11 @@ pub fn show_download(path: &Path) {
         use std::os::windows::process::CommandExt as _;
         std::process::Command::new("explorer").raw_arg(format!("/select,\"{}\"", path.display())).spawn()
     };
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg("-R").arg(path).spawn();
     // Linux: the desktop's file manager with the file selected (FileManager1, as GNOME Files, Dolphin and Nemo
     // offer it), else its folder in whatever opens folders; on a thread, as it waits for D-Bus
-    #[cfg(not(windows))]
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         let path = path.to_path_buf();
         std::thread::spawn(move || {
