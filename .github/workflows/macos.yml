@@ -7,7 +7,8 @@
 #   2. rustfmt, clippy (warnings are errors) and the bridge (crates/noirapi-php) for aarch64-apple-darwin
 #   3. cargo test, the embedded-PHP tests included
 #   4. examples/hello as a .app (build/scripts/build-macos.sh) with every extension PHP was built with, their
-#      libraries inside the app; started: PHP must load them all and answer its first page
+#      libraries inside the app; started: PHP must load them all and answer its first page; then with a changed
+#      app.phar and a planted extension: the launch check must refuse both
 # Next, as the port lands: examples/probe and its self-test.
 name: macOS
 
@@ -122,6 +123,33 @@ jobs:
           echo "== php.log"; cat smoke/php.log 2> /dev/null || echo "(none)"
           grep -q '\] 200 GET ' smoke/php.log
           if grep -iE 'warning|unable to load|fatal' smoke/php.log; then exit 1; fi
+
+      - name: The launch check refuses a changed app
+        run: |
+          app=$(ls -d examples/hello/dist/*.app)
+          res="$app/Contents/Resources"
+          logs="$HOME/Library/Application Support/org.noirapi.hello/logs"
+          refused() { # start the app: it must show the error and never start PHP
+            rm -rf "$logs"
+            "$app/Contents/MacOS/hello" > "smoke/$1.out" 2>&1 &
+            local pid=$!
+            sleep 10
+            screencapture -x "smoke/$1.png" || true
+            kill "$pid" 2> /dev/null || true
+            wait "$pid" 2> /dev/null || true
+            if grep -s 'PHP started' "$logs/php.log"; then
+              echo "$1: PHP started" >&2
+              return 1
+            fi
+            echo "$1: refused"
+          }
+          cp "$res/app.phar" smoke-app.phar
+          printf x >> "$res/app.phar"
+          refused changed-phar
+          cp smoke-app.phar "$res/app.phar"
+          cp "$res/php/ext/zip.so" "$res/php/ext/planted.so"
+          refused planted-extension
+          rm "$res/php/ext/planted.so"
 
       - name: Upload the run's log and screenshot
         if: always()
