@@ -145,6 +145,25 @@ side by side, and a tampered `app.phar` refused.
 Write each finding into `docs/macos-notes.md`, as [linux-notes.md](linux-notes.md) does: what was seen, measured
 where, and what in the code it is the reason for.
 
+## Where to build and test (looked at on 2026-11-29)
+
+Docker cannot run macOS: the Mac-native steps need a real Mac or a macOS VM on one. Apple's licence makes every
+rented Mac a 24-hour minimum.
+
+| Option | Price (late 2026, check before buying) | Fits |
+| --- | --- | --- |
+| GitHub-hosted runner `macos-15` / `macos-26` / `macos-latest` (arm64, 3 cores M1, 7 GB, 14 GB disk) | **free in a public repo**; ~$0.06–0.08/min in a private one | CI for this repo: a clean VM per job; no screen, slow to start, no nested VMs, everything rebuilt unless cached |
+| Scaleway Mac mini M4 (16 GB, 256 GB) | €0.22/h (24 h minimum, ~€5.30/day) or €149/month, excl. VAT | a hands-on test (VNC + SSH), deleted afterwards; or a self-hosted runner |
+| MacStadium Mac mini M4 | ~$149/month | a dedicated build Mac |
+| AWS EC2 Mac (M4) | ~$1.23/h (us-east-1), 24 h minimum, ~$900/month | only inside an AWS setup |
+| Buying a Mac mini (M4, 16 GB, 512 GB) | $799 (US, May 2026) | pays off against renting after ~6 months |
+
+$149 buys ~1,900–2,400 GitHub macOS minutes, ~60–120 full builds (20–30 min each). The plan: GitHub's free runners
+for this repo's macOS CI (`examples/hello`, `examples/probe`, their self-test); a rented Mac by the hour for the
+hands-on test; a rented or bought Mac as a self-hosted runner if apps ship for macOS (no per-minute cost, no queue,
+caches kept). A public repo's workflow logs and artifacts are public, and secrets (signing) are not given to runs
+from forks.
+
 ## Decisions for the owner (ask before building on them)
 
 - `secret.key`: a 0600 file as on Linux, or the Keychain (always there on a Mac, unlike libsecret on Linux).
