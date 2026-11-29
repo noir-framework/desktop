@@ -27,6 +27,8 @@ are expectations to confirm first.
   outside the app or the system.
 - CI builds hello with all 17 shared extensions, and all of them load with no warning.
 - The bundle is 89 MB, and the launch check of its 58 files takes ~0.8 s on the runner.
+- The launch check works on macOS. CI changes one byte of `app.phar`, then plants an extra `php/ext/planted.so`. Both
+  times the app shows "files have been changed or damaged … Reinstall" and never starts PHP.
 - Not for shipping yet:
   - there is no Developer ID or notarization;
   - Homebrew's libraries target the macOS they were built for (the minimum version is still to decide);
