@@ -93,6 +93,22 @@ local_path() { # file -> the @loader_path form of php/<rel>, from that file's fo
         *) echo "@loader_path/$rel" ;;     # libphp.dylib
     esac
 }
+from_rpath() { # an @rpath/<name> import of the original file $1 -> the file dyld would load, by that file's rpaths
+    local source=$1 name=${2#@rpath/} rpath dir
+    while read -r rpath; do
+        dir=${rpath/#@loader_path/$(dirname "$source")}
+        if [ -f "$dir/$name" ]; then
+            echo "$dir/$name"
+            return
+        fi
+    done < <(otool -l "$source" | awk '/cmd LC_RPATH/ { getline; getline; print $2 }')
+    if [ -f "$(dirname "$source")/$name" ]; then
+        echo "$(dirname "$source")/$name"
+        return
+    fi
+    echo "$source imports $2: not found by its rpaths" >&2
+    exit 1
+}
 mkdir -p "$PHP_OUT/lib"
 queue=("$PHP_OUT/libphp.dylib")
 sources=("$PHP_PREFIX/lib/libphp.dylib")
@@ -104,13 +120,15 @@ done
 i=0
 while [ "$i" -lt "${#queue[@]}" ]; do
     file=${queue[$i]}
-    source_dir=$(dirname "${sources[$i]}")
+    source=${sources[$i]}
+    source_dir=$(dirname "$source")
     i=$((i + 1))
     for import in $(imports "$file"); do
         case "$import" in
             /usr/lib/* | /System/*) continue ;;
             @loader_path/*) from="$source_dir/${import#@loader_path/}" ;;
-            @rpath/* | @executable_path/*)
+            @rpath/*) from=$(from_rpath "$source" "$import") ;;
+            @executable_path/*)
                 echo "$file imports $import: no rule for it here" >&2
                 exit 1 ;;
             *) from=$import ;;
@@ -125,7 +143,7 @@ while [ "$i" -lt "${#queue[@]}" ]; do
             chmod u+w "$PHP_OUT/lib/$name"
             install_name_tool -id "@loader_path/$name" "$PHP_OUT/lib/$name"
             queue+=("$PHP_OUT/lib/$name")
-            sources+=("$from")
+            sources+=("$(realpath "$from")")
         fi
         if [ "$file" = "$PHP_OUT/lib/$name" ]; then
             continue
