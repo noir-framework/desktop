@@ -208,6 +208,10 @@ jobs:
           if (Test-Path $log) { Get-Content $log } else { '(no selftest.log: the self-test page never ran)' }
           if (-not $done) { throw 'the self-test did not finish' }
           if (Select-String -Path $log -Pattern '^FAIL' -Quiet) { throw 'the self-test has failures' }
+          # a debug build: the app's config decides Tracy's mode, so the shell must not lock it
+          if (-not (Select-String -Path $log -Pattern '^INFO build: NOIRAPI_RELEASE=unset$' -Quiet)) {
+            throw 'a debug build told PHP NOIRAPI_RELEASE (only release builds may)'
+          }
 
       # a process once outlived its window: each situation must end the process, with PHP stopped
       - name: Close tests (the process ends with its window)

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Release builds keep Tracy in production mode.** The shell sets `NOIRAPI_RELEASE=1` for PHP in release builds,
+  before the app's own variables, so an app cannot switch it off. noirapi then keeps dev mode off whatever the app's
+  config says. Every request in the window comes from `127.0.0.1`, so a `dev_ips` entry or `dev: true` left in a
+  shipped config would otherwise show the user Tracy's bar and full error pages. Errors still go to `logs\` with full
+  detail. Debug builds set nothing, so Tracy works there as in development. This needs a noirapi with
+  `NOIRAPI_RELEASE` support; older versions ignore the variable. The CI checks it in a real window: the macOS
+  release build must see it, the Windows debug build must not.
 - **macOS: one OpenSSL in the bundle.** PHP's `openssl` extension was built against OpenSSL 3, while Homebrew's curl
   (with libssh2 and libngtcp2) uses OpenSSL 4. So the app carried both majors. PHP is now built against
   `openssl@4` too: PHP 8.5.13 supports OpenSSL 4.0 and 4.1, per its NEWS. `build-macos.sh` fails if more than one
