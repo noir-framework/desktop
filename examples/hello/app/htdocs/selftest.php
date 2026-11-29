@@ -6,7 +6,7 @@
  * <NOIRAPI_DATA>/selftest.log (PASS, FAIL or INFO, then the check's name):
  *
  * - phase 1: a session; a remember-me cookie and localStorage; an upload (FormData, multipart); a form POST with a 303;
- *   a file PHP hands to the shell (X-Noirapi-File), whole and a Range; https from PHP (curl and PHP's own streams);
+ *   a file PHP hands to the shell (X-Noirapi-File), whole and a Range; https from PHP (PHP's own streams, then curl);
  *   SQLite; the extensions at work (when the build has them); a web page, which must open outside; an attachment,
  *   which the webview must save to ~/Downloads (CI checks the file)
  * - phase 2, after a restart: the remember-me cookie, localStorage and the SQLite rows must still be there
@@ -185,25 +185,26 @@ switch ($path) {
         header('X-Noirapi-File: ' . $file);
         exit;
 
-    case '/selftest/https':
-        $url = 'https://www.php.net/';
-        $code = 0;
-        $error = 'no curl';
-        if (extension_loaded('curl')) {
-            $curl = curl_init($url);
-            curl_setopt_array($curl, [CURLOPT_NOBODY => true, CURLOPT_TIMEOUT => 20, CURLOPT_RETURNTRANSFER => true]);
-            curl_exec($curl);
-            $code = (int) curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
-            $error = curl_error($curl);
-        }
+    case '/selftest/https-stream':
         $context = stream_context_create(['http' => ['method' => 'HEAD', 'timeout' => 20]]);
-        $stream = @file_get_contents($url, false, $context);
+        $stream = @file_get_contents('https://www.php.net/', false, $context);
         $status = $stream === false ? (error_get_last()['message'] ?? 'failed') : ($http_response_header[0] ?? '');
+        answer(['ok' => str_contains($status, ' 200'), 'status' => $status, 'cafile' => ini_get('openssl.cafile')]);
+
+    case '/selftest/https-curl':
+        if (! extension_loaded('curl')) {
+            answer(['ok' => null, 'detail' => 'no curl in this build']);
+        }
+        $curl = curl_init('https://www.php.net/');
+        curl_setopt_array($curl, [CURLOPT_NOBODY => true, CURLOPT_TIMEOUT => 20, CURLOPT_RETURNTRANSFER => true]);
+        curl_exec($curl);
+        $code = (int) curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
         answer([
-            'ok'     => (! extension_loaded('curl') || ($code >= 200 && $code < 400)) && str_contains($status, ' 200'),
-            'curl'   => $code . ($error !== '' ? " $error" : ''),
-            'stream' => $status,
-            'ca'     => ini_get('curl.cainfo') . ' | ' . ini_get('openssl.cafile'),
+            'ok'     => $code >= 200 && $code < 400,
+            'code'   => $code,
+            'error'  => curl_error($curl),
+            'ssl'    => curl_version()['ssl_version'] ?? '',
+            'cainfo' => ini_get('curl.cainfo'),
         ]);
 
     case '/selftest/sqlite':
@@ -303,7 +304,8 @@ async function phaseOne() {
             part: part.length,
         };
     });
-    await check('https from PHP (curl and streams)', () => json('/selftest/https'));
+    await check('https from PHP: streams (openssl)', () => json('/selftest/https-stream'));
+    await check('https from PHP: curl', () => json('/selftest/https-curl'));
     await check('SQLite', () => json('/selftest/sqlite'));
     for (const [name, [ok, detail]] of Object.entries(await json('/selftest/extensions'))) {
         await report('extension ' + name, ok, detail);

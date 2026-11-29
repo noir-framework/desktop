@@ -144,8 +144,10 @@ jobs:
             screencapture -x "smoke/selftest-$1.png" || true
             cp "$base/logs/php.log" "smoke/php-selftest-$1.log" 2> /dev/null || true
             if ! kill -0 "$pid" 2> /dev/null; then
-              wait "$pid"
-              echo "FAIL phase $1: the app ended by itself (exit status $?)" >> "$base/selftest.log"
+              local status=0
+              wait "$pid" || status=$?
+              echo "FAIL phase $1: the app ended by itself (exit status $status)" >> "$base/selftest.log"
+              sleep 10 # macOS writes its crash report a few seconds later
               return
             fi
             # quit as a person does (Cmd-Q), so WebKit keeps its cookies; killed only if that does not work
