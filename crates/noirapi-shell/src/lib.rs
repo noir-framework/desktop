@@ -618,6 +618,10 @@ fn app_window<'a, M: tauri::Manager<Wry>>(
         })
         .disable_drag_drop_handler()
         .initialization_script(webview::NO_PREFETCH_SCRIPT);
+    // WebView2 drops the file parts of a request body: files go as copies in memory (webview::UPLOAD_SCRIPT)
+    if cfg!(windows) {
+        builder = builder.initialization_script(webview::UPLOAD_SCRIPT);
+    }
     if behaviour.desktop_pages && !cfg!(debug_assertions) {
         builder = builder.initialization_script(webview::PAGE_SCRIPT);
     }

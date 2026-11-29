@@ -11,6 +11,8 @@ use std::sync::{Arc, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use sha2::{Digest as _, Sha256};
+
 use noirapi_shell_php::service::{SHELL_HEADER, TOKEN_ENV};
 use noirapi_shell_php::{BRIDGE_FILE, DataDir, EmbedOptions, Php, Request, Response, Services, random_hex};
 
@@ -120,6 +122,21 @@ switch ($path) {
         $sent = $_SERVER['HTTP_X_NOIRAPI_SHELL'] ?? '';
         echo json_encode(['shell' => hash_equals((string) getenv('NOIRAPI_SHELL_TOKEN'), $sent), 'sent' => $sent]);
         break;
+    case '/probe/checksums':
+        $files = [];
+        foreach ($_FILES['f'] ?? [] as $key => $values) {
+            foreach ((array) $values as $i => $value) {
+                $files[$i][$key] = $value;
+            }
+        }
+        echo json_encode(array_map(static fn (array $f) => [
+            'name' => $f['name'],
+            'size' => $f['size'],
+            'error' => $f['error'],
+            'uploaded' => is_uploaded_file($f['tmp_name']),
+            'sha256' => is_uploaded_file($f['tmp_name']) ? hash_file('sha256', $f['tmp_name']) : null,
+        ], array_values($files)), JSON_UNESCAPED_UNICODE);
+        break;
     case '/probe/log':
         error_log('probe says hello');
         echo 'logged';
@@ -147,6 +164,9 @@ fn fixture() -> &'static Fixture {
         options.docroot = root.join("htdocs");
         // Linux: PHP's timeout is a process-wide signal; the test process has many threads
         options.settings.push("max_execution_time=0".to_string());
+        // as an app sets them (PHP's own default is 2M)
+        options.settings.push("upload_max_filesize=20M".to_string());
+        options.settings.push("post_max_size=24M".to_string());
         options.env.push(("APP_SECRET".to_string(), "s3cret".to_string()));
         options.env.push((TOKEN_ENV.to_string(), TOKEN.to_string()));
 
@@ -409,5 +429,60 @@ fn the_window_cannot_send_the_shell_header() {
         let body = json(&response);
         assert_eq!(body["shell"], false, "{name}");
         assert_eq!(body["sent"], "", "{name} never reaches PHP");
+    }
+}
+
+/// Bytes that look random (xorshift), the same for every run.
+fn noise(len: usize, mut seed: u64) -> Vec<u8> {
+    (0..len)
+        .map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed.to_le_bytes()[0]
+        })
+        .collect()
+}
+
+#[test]
+fn uploaded_files_arrive_byte_for_byte() {
+    // (name, content): every byte value, 5 MB of noise, text with CRLF and NUL,
+    // near misses of the boundary line, one byte, none
+    let files: Vec<(&str, Vec<u8>)> = vec![
+        ("all bytes.bin", (0..=255u8).cycle().take(256 * 64).collect()),
+        ("statement 10-2026.pdf", [b"%PDF-1.7\n".to_vec(), noise(5 * 1024 * 1024, 0x9e37_79b9_7f4a_7c15)].concat()),
+        ("отчёт.csv", b"a;b\r\n1;\x002\r\n\r\n".to_vec()),
+        ("boundary.txt", b"\r\n------noirapi-test-boundar\r\n----noirapi-test-boundary-\r\n".to_vec()),
+        ("one.txt", b"x".to_vec()),
+        ("empty.txt", Vec::new()),
+    ];
+    let boundary = "----noirapi-test-boundary";
+    let mut body = Vec::new();
+    for (name, content) in &files {
+        body.extend_from_slice(
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"f[]\"; filename=\"{name}\"\r\nContent-Type: application/octet-stream\r\n\r\n")
+                .as_bytes(),
+        );
+        body.extend_from_slice(content);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+
+    let response = call(Request {
+        method: "POST".into(),
+        headers: vec![("Content-Type".into(), format!("multipart/form-data; boundary={boundary}"))],
+        body,
+        ..Request::get("/probe/checksums")
+    });
+    assert_eq!(response.status, 200);
+    let received = json(&response);
+    assert_eq!(received.as_array().map(Vec::len), Some(files.len()), "{received}");
+    for ((name, content), got) in files.iter().zip(received.as_array().unwrap()) {
+        let sent = format!("{:x}", Sha256::digest(content));
+        assert_eq!(got["name"], *name);
+        assert_eq!(got["error"], 0, "{name}");
+        assert_eq!(got["size"], content.len(), "{name}");
+        assert_eq!(got["uploaded"], true, "{name}");
+        assert_eq!(got["sha256"], sent, "{name}: SHA-256 of the uploaded file against the source");
     }
 }
