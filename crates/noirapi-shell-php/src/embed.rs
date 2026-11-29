@@ -995,8 +995,10 @@ mod tests {
         let default = settings.iter().position(|s| s == "memory_limit=512M").unwrap();
         let app = settings.iter().position(|s| s == "memory_limit=1G").unwrap();
         assert!(default < app, "PHP keeps the last setting of a name");
-        assert!(settings.contains(&"upload_tmp_dir=\"/tmp/x/temp\"".to_string()));
-        assert!(settings.contains(&"opcache.file_cache=\"/tmp/x/temp/opcache\"".to_string()));
+        // the system's separator (a backslash on Windows)
+        let temp = Path::new("/tmp/x").join("temp");
+        assert!(settings.contains(&format!("upload_tmp_dir=\"{}\"", temp.display())), "{settings:?}");
+        assert!(settings.contains(&format!("opcache.file_cache=\"{}\"", temp.join("opcache").display())));
 
         options.env.push(("APP_SECRET".to_string(), "s".to_string()));
         let env = options.environment();
@@ -1015,7 +1017,8 @@ mod tests {
         options.extension_dir = Some(PathBuf::from("/opt/Acme (Beta)/php/ext"));
         let settings = options.all_settings();
         assert!(settings.contains(&"extension_dir=\"/opt/Acme (Beta)/php/ext\"".to_string()));
-        assert!(settings.contains(&"sys_temp_dir=\"/home/a&b/temp\"".to_string()));
+        let temp = Path::new("/home/a&b").join("temp");
+        assert!(settings.contains(&format!("sys_temp_dir=\"{}\"", temp.display())), "{settings:?}");
     }
 
     #[test]
