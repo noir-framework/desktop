@@ -294,6 +294,8 @@ type Reply = Box<dyn FnOnce(Response) + Send>;
 struct Job {
     request: Request,
     reply: Reply,
+    /// a service's request ([`crate::service`]): in `php.log` only when it fails
+    quiet: bool,
 }
 
 /// What every request needs from the options, shared by the threads.
@@ -416,9 +418,24 @@ impl Php {
         self.threads
     }
 
-    /// Queues a request; `reply` is called on a PHP thread with the answer (a 503 if PHP has stopped).
-    pub fn submit(&self, request: Request, reply: impl FnOnce(Response) + Send + 'static) {
-        let job = Job { request, reply: Box::new(reply) };
+    /// Queues a request from the window; `reply` is called on a PHP thread with the answer (a 503 if PHP has
+    /// stopped). A [`crate::service::SHELL_HEADER`] in it is taken out: only the shell's services send that.
+    pub fn submit(&self, mut request: Request, reply: impl FnOnce(Response) + Send + 'static) {
+        request.headers.retain(|(name, _)| !crate::service::is_shell_header(name));
+        self.queue(Job { request, reply: Box::new(reply), quiet: false });
+    }
+
+    /// A service's request, with its [`crate::service::SHELL_HEADER`], waited for; in `php.log` only when it fails.
+    pub(crate) fn call_from_shell(&self, request: Request) -> Response {
+        let (tx, rx) = mpsc::channel();
+        let reply = move |response| {
+            let _ = tx.send(response);
+        };
+        self.queue(Job { request, reply: Box::new(reply), quiet: true });
+        rx.recv().unwrap_or_else(|_| Response::text(500, "PHP did not answer."))
+    }
+
+    fn queue(&self, job: Job) {
         let Some(jobs) = &self.jobs else {
             (job.reply)(Response::text(503, "The app is stopping."));
             return;
@@ -470,14 +487,17 @@ fn serve(api: &ffi::Api, queue: &Mutex<mpsc::Receiver<Job>>, site: &Site) {
         let Ok(job) = job else { return };
         let started = Instant::now();
         let response = hand_over(run(api, site, &job.request), &job.request, site);
-        log(&format!(
-            "{} {} {} {:.1} ms, peak {:.1} MB",
-            response.status,
-            job.request.method,
-            job.request.uri,
-            started.elapsed().as_secs_f64() * 1000.0,
-            mb(response.peak_memory),
-        ));
+        if !job.quiet || response.status >= 400 {
+            log(&format!(
+                "{} {} {}{} {:.1} ms, peak {:.1} MB",
+                response.status,
+                job.request.method,
+                job.request.uri,
+                if job.quiet { " (service)" } else { "" },
+                started.elapsed().as_secs_f64() * 1000.0,
+                mb(response.peak_memory),
+            ));
+        }
         (job.reply)(response);
     }
 }

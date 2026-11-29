@@ -199,6 +199,14 @@ its `PRE_STAGE` such as an npm build, the phar) runs in one too (`build/docker/s
 6. A response with `X-Noirapi-File: <path>` and no body (noirapi's `Response::sendFile()` with config
    `send_file: {header: X-Noirapi-File}`) is answered by the shell from that file, if it is under `data\` or `temp\`:
    `Range` (206/416), `ETag`/`If-None-Match` (304), PHP's other headers kept.
+7. An app's own services (`.service(name, |service| …)`, e.g. a connector to another program on the PC) start on
+   threads of their own once the warm-up is done. `service.call(request)` runs a request in the app's PHP with
+   `X-Noirapi-Shell: <token>`, a token made at each launch that PHP also gets as `getenv('NOIRAPI_SHELL_TOKEN')`, so
+   the app serves its internal routes only on a match (`hash_equals`). The shell takes that header out of every
+   request from the window, under any spelling PHP reads alike. A service's calls appear in `php.log` only when they
+   fail (400 and up). On exit, `service.wait(timeout)` returns true and calls answer 503. The shell waits up to 2 s
+   for the services (`SERVICE_STOP_TIMEOUT`), then stops PHP. Release builds abort on a panic, so a service returns
+   errors instead.
 
 **Measured on Windows (2026-11-28, a 28 MB `app.phar` of 3006 files):** PHP starts in ~30 ms. A static file from the
 archive takes 2–8 ms, a server-rendered page ~35 ms. The first page after launch takes ~65 ms with OPcache's file
