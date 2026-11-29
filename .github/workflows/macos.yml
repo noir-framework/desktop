@@ -6,7 +6,8 @@
 #   1. PHP 8.5.13 thread-safe with the embed SAPI (build/scripts/php-macos.sh), cached
 #   2. rustfmt, clippy (warnings are errors) and the bridge (crates/noirapi-php) for aarch64-apple-darwin
 #   3. cargo test, the embedded-PHP tests included
-#   4. examples/hello as a .app (build/scripts/build-macos.sh), started: PHP must answer its first page
+#   4. examples/hello as a .app (build/scripts/build-macos.sh) with every extension PHP was built with, their
+#      libraries inside the app; started: PHP must load them all and answer its first page
 # Next, as the port lands: examples/probe and its self-test.
 name: macOS
 
@@ -94,7 +95,12 @@ jobs:
         run: PHP_CONFIG=~/php-zts/bin/php-config DYLD_LIBRARY_PATH=~/php-zts/lib cargo test --workspace --locked
 
       - name: Build examples/hello (.app)
-        run: TAURI="npx --yes @tauri-apps/cli@$TAURI_CLI_VERSION" build/scripts/build-macos.sh examples/hello
+        run: |
+          PHP_EXTENSIONS=$(find "$(~/php-zts/bin/php-config --extension-dir)" -name '*.so' -exec basename {} .so \; | sort | xargs)
+          echo "extensions: $PHP_EXTENSIONS"
+          export PHP_EXTENSIONS TAURI="npx --yes @tauri-apps/cli@$TAURI_CLI_VERSION"
+          build/scripts/build-macos.sh examples/hello
+          find "examples/hello/dist/Noirapi Hello.app/Contents/Resources/php" -type f | sort
 
       - name: Run examples/hello
         run: |
@@ -115,6 +121,7 @@ jobs:
           echo "== stdout/stderr"; cat smoke/hello.out
           echo "== php.log"; cat smoke/php.log 2> /dev/null || echo "(none)"
           grep -q '\] 200 GET ' smoke/php.log
+          if grep -iE 'warning|unable to load|fatal' smoke/php.log; then exit 1; fi
 
       - name: Upload the run's log and screenshot
         if: always()
