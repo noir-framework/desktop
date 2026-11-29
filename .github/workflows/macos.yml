@@ -144,6 +144,13 @@ jobs:
             for _ in $(seq 120); do
               grep -q "^DONE $1" "$base/selftest.log" 2> /dev/null && break
               kill -0 "$pid" 2> /dev/null || break
+              # the page's web link: the browser opens (proof the shell handed it over); quit it, as it covers the
+              # window and WebKit pauses a hidden page's timers
+              if pgrep -x Safari > /dev/null; then
+                screencapture -x "smoke/browser-$1.png" || true
+                echo "PASS web page handed to the browser (Safari opened)" >> "$base/selftest.log"
+                osascript -e 'quit app "Safari"' 2> /dev/null || pkill -x Safari || true
+              fi
               sleep 1
             done
             sleep 2
@@ -171,9 +178,8 @@ jobs:
           else
             echo "FAIL attachment saved to ~/Downloads ($(ls ~/Downloads | tr '\n' ' '))" >> "$base/selftest.log"
           fi
-          browser=$(pgrep -il 'safari|chrome|firefox' | tr '\n' ' ' || true)
-          echo "INFO web page handed to the browser: ${browser:-no browser running}" >> "$base/selftest.log"
-          osascript -e 'quit app "Safari"' 2> /dev/null || true
+          grep -q '^PASS web page handed to the browser' "$base/selftest.log" \
+            || echo "FAIL web page handed to the browser (no browser opened)" >> "$base/selftest.log"
           phase 2
           cp "$base/selftest.log" smoke/
           cp ~/Library/Logs/DiagnosticReports/hello* smoke/ 2> /dev/null || true

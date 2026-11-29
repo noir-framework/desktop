@@ -56,7 +56,13 @@ function extensions(string $temp): array
 
             return str_starts_with((string) ob_get_clean(), "\x89PNG");
         },
-        'fileinfo'  => static fn () => new finfo(FILEINFO_MIME_TYPE)->buffer("\x89PNG\r\n\x1a\n" . str_repeat("\0", 32)) === 'image/png',
+        'fileinfo'  => static function (): array {
+            // a 1x1 PNG
+            $png = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==');
+            $type = new finfo(FILEINFO_MIME_TYPE)->buffer($png);
+
+            return [$type === 'image/png', (string) $type];
+        },
         'zip'       => static function () use ($temp): bool {
             $file = "$temp/selftest.zip";
             $zip = new ZipArchive();
@@ -103,7 +109,8 @@ function extensions(string $temp): array
             continue;
         }
         try {
-            $results[$name] = [(bool) $check(), ''];
+            $result = $check();
+            $results[$name] = is_array($result) ? [(bool) $result[0], (string) $result[1]] : [(bool) $result, ''];
         } catch (Throwable $e) {
             $results[$name] = [false, $e->getMessage()];
         }
@@ -327,17 +334,18 @@ async function phaseOne() {
     await check('http from PHP: streams', () => json('/selftest/http-stream'));
     await check('https from PHP: streams (openssl)', () => json('/selftest/https-stream'));
     await check('https from PHP: curl', () => json('/selftest/https-curl'));
-    // a web page: the shell must hand it to the browser and keep this page
-    location.assign('https://example.com/');
-    await sleep(1500);
-    await report('web page opens outside, the window stays', location.pathname === '/');
     // an attachment: the webview saves it (CI checks ~/Downloads)
     const link = document.createElement('a');
     link.href = '/selftest/attachment';
     document.body.append(link);
     link.click();
     await sleep(3000);
-    await report('attachment requested', null);
+    await report('attachment link, the window stays', location.pathname === '/');
+    // last, as the browser may then cover this window and WebKit pauses a hidden page's timers: a web page must go to
+    // the browser (CI sees it open) while this page stays
+    location.assign('https://example.com/');
+    await sleep(1500);
+    await report('web page link, the window stays', location.pathname === '/');
 }
 
 async function phaseTwo() {
