@@ -101,6 +101,45 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: The embedded-PHP tests under a debugger (a crash that comes and goes)
+        continue-on-error: true
+        run: |
+          cargo build -p noirapi-php --locked
+          $exe = (cargo test -p noirapi-shell-php --locked --test embed --no-run --message-format=json |
+            ConvertFrom-Json | Where-Object { $_.executable } | Select-Object -Last 1).executable
+          "test binary: $exe"
+          # php.net's symbols for php8ts.dll and the extensions (sha256 from releases.json)
+          $zip = "php-debug-pack-$env:PHP_VERSION-Win32-vs17-x64.zip"
+          $out = "$env:RUNNER_TEMP\debug.zip"
+          try { Invoke-WebRequest "https://downloads.php.net/~windows/releases/$zip" -OutFile $out }
+          catch { Invoke-WebRequest "https://downloads.php.net/~windows/releases/archives/$zip" -OutFile $out }
+          if ((Get-FileHash $out -Algorithm SHA256).Hash -ne '5dddc779c701e7d752015f136e1e62685d54300e14b68b875bb92273d2470037') {
+            throw 'debug pack: wrong SHA-256'
+          }
+          Expand-Archive $out "$env:RUNNER_TEMP\phpsym"
+          $cdb = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\Debuggers' -Recurse -Filter cdb.exe -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $cdb) { throw 'no cdb.exe on this runner' }
+          "cdb: $cdb"
+          $sym = "$env:RUNNER_TEMP\phpsym;$(Split-Path $exe);$env:GITHUB_WORKSPACE\target\debug;srv*$env:RUNNER_TEMP\symcache*https://msdl.microsoft.com/download/symbols"
+          New-Item -ItemType Directory -Force smoke | Out-Null
+          Push-Location crates/noirapi-shell-php
+          # each a fresh process; only an access violation nothing handled (second chance) stops it
+          $commands = 'sxd av; g; .echo ===STOPPED===; .lastevent; .ecxr; kn 60; ~* kn 25; q'
+          foreach ($i in 1..10) {
+            $text = & $cdb -G -lines -y $sym -c $commands $exe 2>&1 | Out-String
+            if ($text -match 'second chance') {
+              "== run ${i}: access violation"
+              $text | Set-Content "$env:GITHUB_WORKSPACE\smoke\crash-$i.txt"
+              $text.Substring([Math]::Max(0, $text.IndexOf('===STOPPED==='))) | Select-Object -First 1
+              break
+            }
+            $first = ([regex]::Matches($text, 'first chance')).Count
+            "== run ${i}: " + $(if ($text -match 'test result: ok') { 'ok' } else { 'no result' }) + " ($first first-chance exceptions, handled)"
+            if ($i -eq 1) { $text | Set-Content "$env:GITHUB_WORKSPACE\smoke\run-1.txt" }
+          }
+          Pop-Location
+
       - name: Bridge and the embedded-PHP tests (on Windows)
         run: |
           cargo build -p noirapi-php --locked
