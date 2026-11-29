@@ -262,7 +262,9 @@ table and how to run and test a build in WSLg: [docs/linux-notes.md](docs/linux-
 
 ## macOS (planned)
 
-Not started. What a port needs (the code's per-system seams, a thread-safe `libphp.dylib`, signing against the
+Begun: on GitHub's macOS runners the shell passes clippy and its tests, and `build/scripts/build-macos.sh` builds
+`examples/hello` as a `.app` that starts and serves its page (not for shipping yet). What a port needs (the code's
+per-system seams, a thread-safe `libphp.dylib`, signing against the
 integrity list, the build script) and the decisions it waits on: [docs/macos-port.md](docs/macos-port.md).
 
 ## Why a thread-safe PHP

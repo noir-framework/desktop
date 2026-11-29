@@ -1,8 +1,29 @@
 # Porting the shell to macOS
 
 A guide for whoever builds the macOS version (written 2026-11-29, before any work on a Mac). It says what the shell
-is, where the code differs per system, what macOS will need, and what is still to decide. Nothing here was tried on a
-Mac yet: the points marked **check** are expectations to confirm first.
+is, where the code differs per system, what macOS will need, and what is still to decide. The points marked **check**
+are expectations to confirm first.
+
+**Done so far (2026-11-29, on GitHub's macOS runners, `.github/workflows/macos.yml`):**
+
+- PHP 8.5.13 thread-safe with the embed SAPI as `libphp.dylib`: `build/scripts/php-macos.sh` (Homebrew's libraries,
+  the Linux image's extensions).
+- The bridge and PHP are `libnoirapi.dylib` and `php/libphp.dylib` on macOS, and `RTLD_GLOBAL` is macOS's value
+  (`embed.rs`).
+- clippy with warnings as errors and every test pass on macOS, the embedded-PHP tests included.
+- `build/scripts/build-macos.sh` builds an app as a `.app` natively (no Docker). It:
+  - stages it with `stage-app.sh` and that PHP;
+  - rewrites the bridge's import to `@loader_path/php/libphp.dylib`;
+  - signs everything ad-hoc again *before* hashing the integrity list;
+  - runs `tauri build --bundles app`.
+- `examples/hello` built this way starts on the runner:
+  - the integrity check passes (4 files);
+  - PHP starts 4 request threads;
+  - the page and its CSS come over the loopback transport.
+
+  CI keeps `php.log` and a screenshot with each run.
+- Not for shipping yet: PHP's libraries still come from `/opt/homebrew`, and there is no Developer ID or
+  notarization. No extensions are tested yet (hello uses none).
 
 Read first: [README.md](../README.md) (what the shell does), [linux-notes.md](linux-notes.md) (the last port: most of
 it applies to macOS), [windows-notes.md](windows-notes.md), [php-threads.md](php-threads.md) (why a thread-safe PHP).
@@ -25,8 +46,8 @@ compile almost as is; these are the places that are Linux-specific and need a ma
 
 | Where | Today (not Windows) | On macOS |
 | --- | --- | --- |
-| `crates/noirapi-shell-php/src/embed.rs`, `mod os` (`RTLD_NOW`, `RTLD_GLOBAL`) | the constants are Linux's: `RTLD_GLOBAL = 0x100` | **a bug on macOS**: there `RTLD_GLOBAL` is `0x8`, and `0x100` is `RTLD_FIRST`. Use `libc`'s constants or a per-OS value |
-| `embed.rs`, `BRIDGE_FILE` and the `preload` (`libphp.so`) | `libnoirapi.so`, `php/libphp.so` | `libnoirapi.dylib`, `php/libphp.dylib` (also the names in the integrity list and the build script) |
+| `crates/noirapi-shell-php/src/embed.rs`, `mod os` (`RTLD_NOW`, `RTLD_GLOBAL`) | the constants are Linux's: `RTLD_GLOBAL = 0x100` | **done**: `0x8` on macOS (`0x100` is `RTLD_FIRST` there) |
+| `embed.rs`, `BRIDGE_FILE` and the `preload` (`libphp.so`) | `libnoirapi.so`, `php/libphp.so` | **done**: `libnoirapi.dylib`, `php/libphp.dylib` (`build-macos.sh` writes the integrity list with them) |
 | `embed.rs`, `use_dll_dir` | nothing (rpath `$ORIGIN` finds `php/lib`) | nothing, if the libraries use `@loader_path` / `@rpath` install names (below) |
 | `crates/noirapi-php/build.rs`, `unix()` | `php-config --includes`, `-lphp` | the same with the macOS PHP's `php-config`; the cdylib must find `libphp.dylib` at runtime by `@rpath` (set an rpath of `@loader_path/php`) |
 | `crates/noirapi-shell-php/src/settings.rs`, `extension_name` | `<name>.so` | `<name>.so` too (PHP's extensions are `.so` on macOS): **check** |
