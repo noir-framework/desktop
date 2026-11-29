@@ -165,7 +165,8 @@ impl EmbedOptions {
     /// and data folders): the same install started twice shares it, as php-fpm's workers would. Should a mapping still
     /// not fit, `opcache.file_cache_fallback` uses the file cache instead of stopping. The file cache
     /// (`opcache.file_cache`, `temp\opcache`) also serves every launch after the first: the compiled code is loaded,
-    /// not compiled again; a new build empties `temp\`, so it never holds another build's code.
+    /// not compiled again; a new build empties `temp\`, and a new app.phar `temp\opcache`
+    /// ([`DataDir::refresh_opcache`]), so it never holds another build's code.
     #[must_use]
     pub fn all_settings(&self) -> Vec<String> {
         let mut settings = default_settings();
@@ -335,9 +336,16 @@ impl Php {
             return Err(fail("PHP was already started in this process.".to_string()));
         }
         open_log(&options.data, &log_file).map_err(|e| fail(format!("creating the log: {e}")))?;
-        // OPcache's file cache must exist, or OPcache turns it off (DataDir::prepare makes it too)
+        // OPcache's file cache must exist, or OPcache turns it off (DataDir::prepare makes it too), and it must not
+        // hold another app.phar's code: OPcache would run that instead (refresh_opcache)
         let opcache = options.data.opcache();
-        fs::create_dir_all(&opcache).map_err(|e| fail(format!("creating {}: {e}", opcache.display())))?;
+        let dropped = options
+            .data
+            .refresh_opcache(&options.script)
+            .map_err(|e| fail(format!("preparing {}: {e}", opcache.display())))?;
+        if dropped {
+            log("OPcache: the app changed since its code was compiled; compiling it again");
+        }
         if let Some(dir) = &options.php_dir {
             ffi::use_dll_dir(dir).map_err(fail)?;
         }

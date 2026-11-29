@@ -4,13 +4,15 @@
 //! ```text
 //! <base>\data\    the app's database(s), uploaded files, secret.key; kept across versions
 //! <base>\logs\    Tracy, php.log (+ php.previous.log): PHP's errors and the shell's line per request
-//! <base>\temp\    work files; emptied when the build changes
+//! <base>\temp\    work files; emptied when the build changes (temp\opcache also when app.phar does)
 //! ```
 //!
 //! History:
 //! - CHANGES 2026-11-28: `data\secret.key` is kept encrypted with Windows' DPAPI (for this Windows user); a plain key
 //!   from an earlier version is encrypted the first time it is read. A key that cannot be read is set aside, never
 //!   overwritten; the file is replaced whole (written beside it, then renamed).
+//! - CHANGES 2026-11-30: OPcache's file cache is emptied when app.phar changes ([`DataDir::refresh_opcache`]): a deploy
+//!   of only app.phar (same exe, so the same build id) ran the previous app.phar's compiled code.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -19,6 +21,8 @@ use std::path::{Path, PathBuf};
 
 /// The file in `temp\` that remembers which build last used it.
 const BUILD_ID_FILE: &str = ".build-id";
+/// The file in `temp\opcache\` that remembers which app archive its compiled code came from.
+const APP_STAMP_FILE: &str = ".app-stamp";
 /// Bytes of randomness in a new secret (64 hex characters).
 const SECRET_BYTES: usize = 32;
 /// How `data\secret.key` starts when it holds the secret encrypted with DPAPI (then the blob, as hex).
@@ -58,10 +62,35 @@ impl DataDir {
     }
 
     /// OPcache's file cache (`temp\opcache`): compiled code kept between launches, emptied with `temp\` for a new
-    /// build.
+    /// build, and on its own for a new app.phar ([`Self::refresh_opcache`]).
     #[must_use]
     pub fn opcache(&self) -> PathBuf {
         self.temp().join("opcache")
+    }
+
+    /// Empties OPcache's file cache when `app` (app.phar) is not the file its compiled code came from: another size or
+    /// modification time than the cache recorded (`.app-stamp`), or no record. True when it dropped compiled code.
+    ///
+    /// OPcache never looks at the archive again (`opcache.validate_timestamps=0`), and only a new build id empties
+    /// `temp\` ([`Self::prepare`]). That id is compiled into the exe, so a new app.phar under the same exe (a deploy of
+    /// only the app) ran the previous app.phar's code from the file cache.
+    pub fn refresh_opcache(&self, app: &Path) -> io::Result<bool> {
+        let cache = self.opcache();
+        let stamp = app_stamp(app)?;
+        let recorded = fs::read_to_string(cache.join(APP_STAMP_FILE)).ok();
+        if recorded.as_deref().map(str::trim) == Some(stamp.as_str()) {
+            return Ok(false);
+        }
+
+        let compiled = fs::read_dir(&cache)
+            .is_ok_and(|mut entries| entries.any(|entry| entry.is_ok_and(|e| e.file_name() != APP_STAMP_FILE)));
+        if cache.is_dir() {
+            fs::remove_dir_all(&cache)?;
+        }
+        fs::create_dir_all(&cache)?;
+        fs::write(cache.join(APP_STAMP_FILE), &stamp)?;
+
+        Ok(compiled)
     }
 
     /// Creates `data\`, `logs\`, `temp\` and the app's own folders under `data\` (`extra`, e.g. `storage`); empties
@@ -315,6 +344,19 @@ pub fn plain(path: &Path) -> PathBuf {
     }
 }
 
+/// What tells one app.phar from another without reading it: its size and modification time (nanoseconds). A copy
+/// over it changes the time even when the size stays.
+fn app_stamp(app: &Path) -> io::Result<String> {
+    let meta = fs::metadata(app)?;
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::SystemTime::UNIX_EPOCH).ok())
+        .map_or(0, |since| since.as_nanos());
+
+    Ok(format!("{} {modified}", meta.len()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -392,6 +434,41 @@ mod tests {
         assert_eq!(hex.len(), 32);
         assert!(hex.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
         assert_ne!(hex, random_hex(16).unwrap());
+    }
+
+    #[test]
+    fn a_new_app_phar_empties_the_opcache_file_cache_and_the_same_one_keeps_it() {
+        let base = scratch("app-stamp");
+        let dir = DataDir::new(&base);
+        dir.prepare("build-1", &[]).unwrap();
+        let app = base.join("app.phar");
+        fs::write(&app, "one").unwrap();
+        let compiled = dir.opcache().join("compiled.bin");
+
+        assert!(!dir.refresh_opcache(&app).unwrap(), "an empty cache: nothing dropped");
+        fs::write(&compiled, "x").unwrap();
+        assert!(!dir.refresh_opcache(&app).unwrap(), "the same app.phar: kept");
+        assert!(compiled.exists());
+
+        fs::write(&app, "two!").unwrap();
+        assert!(dir.refresh_opcache(&app).unwrap(), "another size: dropped");
+        assert!(!compiled.exists());
+
+        // the same size, copied over later (another modification time)
+        fs::write(&compiled, "x").unwrap();
+        let later = fs::metadata(&app).unwrap().modified().unwrap() + std::time::Duration::from_secs(5);
+        fs::File::options().write(true).open(&app).unwrap().set_modified(later).unwrap();
+        assert!(dir.refresh_opcache(&app).unwrap(), "another modification time: dropped");
+        assert!(!compiled.exists());
+        assert!(dir.opcache().join(APP_STAMP_FILE).is_file());
+
+        // a cache from before the stamp existed: no record, so its code is dropped once
+        fs::remove_file(dir.opcache().join(APP_STAMP_FILE)).unwrap();
+        fs::write(&compiled, "x").unwrap();
+        assert!(dir.refresh_opcache(&app).unwrap(), "no record: dropped");
+        assert!(!dir.refresh_opcache(&app).unwrap());
+
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

@@ -154,6 +154,8 @@ fn fixture() -> &'static Fixture {
         let data = DataDir::new(&root.join("data"));
         data.prepare("test", &["storage"]).unwrap();
         fs::write(data.data().join("storage/report.pdf"), report()).unwrap();
+        // compiled code of an app.phar from before (no record of which): PHP must not start with it
+        fs::write(data.opcache().join("stale.bin"), "old code").unwrap();
         let mut options = EmbedOptions::bundled(&root, data, "app.desktop");
         options.php_dir = None;
         // the system's libphp (the bridge links it), not an installed php/libphp.so
@@ -380,6 +382,17 @@ fn the_shell_sends_the_files_php_hands_over() {
     assert_eq!(ask(&root.join("htdocs/style.css"), vec![]).status, 404, "outside data and temp");
     assert_eq!(ask(&root.join("data/data/storage/../../../htdocs/style.css"), vec![]).status, 404);
     assert_eq!(ask(&root.join("data/data/storage/missing.pdf"), vec![]).status, 404);
+}
+
+#[test]
+fn php_starts_without_compiled_code_of_another_app_phar() {
+    let fixture = fixture();
+    let opcache = fixture.root.join("data/temp/opcache");
+
+    assert!(!opcache.join("stale.bin").exists(), "the old compiled code was dropped");
+    assert!(opcache.join(".app-stamp").is_file(), "the cache records which app it compiled");
+    let log = fs::read_to_string(fixture.root.join("data/logs/php.log")).unwrap();
+    assert!(log.contains("OPcache: the app changed"), "{log}");
 }
 
 #[test]
