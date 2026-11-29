@@ -142,6 +142,12 @@ jobs:
             done
             sleep 2
             screencapture -x "smoke/selftest-$1.png" || true
+            cp "$base/logs/php.log" "smoke/php-selftest-$1.log" 2> /dev/null || true
+            if ! kill -0 "$pid" 2> /dev/null; then
+              wait "$pid"
+              echo "FAIL phase $1: the app ended by itself (exit status $?)" >> "$base/selftest.log"
+              return
+            fi
             # quit as a person does (Cmd-Q), so WebKit keeps its cookies; killed only if that does not work
             osascript -e 'quit app "Noirapi Hello"' || true
             for _ in $(seq 15); do
@@ -162,6 +168,8 @@ jobs:
           osascript -e 'quit app "Safari"' 2> /dev/null || true
           phase 2
           cp "$base/selftest.log" smoke/
+          cp ~/Library/Logs/DiagnosticReports/hello* smoke/ 2> /dev/null || true
+          ls smoke
           cat smoke/selftest.log
           grep -q '^DONE 1' smoke/selftest.log
           grep -q '^DONE 2' smoke/selftest.log
