@@ -22,8 +22,16 @@ are expectations to confirm first.
   - the page and its CSS come over the loopback transport.
 
   CI keeps `php.log` and a screenshot with each run.
-- Not for shipping yet: PHP's libraries still come from `/opt/homebrew`, and there is no Developer ID or
-  notarization. No extensions are tested yet (hello uses none).
+- The `.app` is self-contained. Every library PHP and its extensions load (37 from Homebrew: ICU, OpenSSL, curl,
+  libxml2, …) is copied into `php/lib/` with `@loader_path` imports. The build fails if anything still points
+  outside the app or the system.
+- CI builds hello with all 17 shared extensions, and all of them load with no warning.
+- The bundle is 89 MB, and the launch check of its 58 files takes ~0.8 s on the runner.
+- Not for shipping yet:
+  - there is no Developer ID or notarization;
+  - Homebrew's libraries target the macOS they were built for (the minimum version is still to decide);
+  - two OpenSSL majors end up in the bundle (PHP's `openssl` uses 3, Homebrew's curl uses 4). That works with
+    macOS's two-level namespace, but one is better: build curl's or PHP's against the same one.
 
 Read first: [README.md](../README.md) (what the shell does), [linux-notes.md](linux-notes.md) (the last port: most of
 it applies to macOS), [windows-notes.md](windows-notes.md), [php-threads.md](php-threads.md) (why a thread-safe PHP).
