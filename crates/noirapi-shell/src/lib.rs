@@ -66,6 +66,8 @@
 //!   of the download with it selected (it opened Documents when the path had a space).
 //! - CHANGES 2026-11-28: document windows load their page themselves: WebView2's own new-window navigation went
 //!   around the scheme handler, to a server on this PC (nginx's 404 instead of the PDF).
+//! - CHANGES 2026-11-30: release builds set `NOIRAPI_RELEASE=1` ([`release_env`]): noirapi keeps Tracy in production
+//!   mode there whatever the app's config says; debug builds leave it to the config.
 //! - CHANGES 2026-11-29: closing the main window ends the app: a document window still open (perhaps behind other
 //!   windows) kept the process running after the main window had gone.
 
@@ -840,6 +842,15 @@ fn open_when_ready(handle: &AppHandle, config: &ShellConfig) {
     }
 }
 
+/// What tells the app's PHP it runs in a release build: `NOIRAPI_RELEASE=1`, so noirapi keeps Tracy in production
+/// mode whatever the app's config says (`dev`, `dev_ips`). Every request in the window comes from 127.0.0.1, so a
+/// `dev_ips` entry left in a shipped config would show the user Tracy's bar and full error pages. Errors are still
+/// logged to `logs\`. Debug builds set nothing: the config decides, as in development. It goes before the app's own
+/// [`ShellConfig::env`]: `getenv()` answers the first of a name, so an app cannot switch it off in a release build.
+fn release_env(debug: bool) -> Option<(String, String)> {
+    (!debug).then(|| ("NOIRAPI_RELEASE".to_string(), "1".to_string()))
+}
+
 /// Checks the installed files, prepares the writable root, starts PHP, warms the first pages; returns the window's
 /// first URL.
 fn start_php(handle: &AppHandle, config: &ShellConfig) -> Result<String, StartError> {
@@ -858,6 +869,8 @@ fn start_php(handle: &AppHandle, config: &ShellConfig) -> Result<String, StartEr
     options.settings.extend(config.time_zone_setting());
     options.settings.extend(config.settings.iter().cloned());
     options.env.push((config.secret_env.clone(), secret));
+    // before the app's own: getenv() answers the first of a name (sapi.c), so an app cannot switch it off
+    options.env.extend(release_env(cfg!(debug_assertions)));
     options.env.extend(config.env.iter().cloned());
     let services = config.services.take();
     let token = if services.is_empty() {
@@ -949,6 +962,12 @@ mod tests {
         let http = to_http(response);
         assert_eq!(http.headers().get("content-type").map(|v| v.to_str().unwrap()), Some("text/html"));
         assert!(http.headers().get("speculation-rules").is_none());
+    }
+
+    #[test]
+    fn release_builds_lock_tracy_in_production_and_debug_builds_leave_it_to_the_config() {
+        assert_eq!(release_env(false), Some(("NOIRAPI_RELEASE".to_string(), "1".to_string())));
+        assert_eq!(release_env(true), None);
     }
 
     #[test]

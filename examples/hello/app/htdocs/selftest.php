@@ -269,6 +269,11 @@ switch ($path) {
     case '/selftest/extensions':
         answer(extensions("$base/temp"));
 
+    // what the shell told PHP about the build: NOIRAPI_RELEASE=1 in release builds only (CI checks it per build)
+    case '/selftest/build':
+        $release = getenv('NOIRAPI_RELEASE');
+        answer(['release' => $release === false ? 'unset' : $release]);
+
     // a request still running when the window closes (phase 3)
     case '/selftest/sleep':
         sleep(min(120, max(1, (int) ($_GET['s'] ?? 60))));
@@ -403,6 +408,7 @@ async function phaseOne() {
             part: part.length,
         };
     });
+    await report('build: NOIRAPI_RELEASE=' + (await json('/selftest/build')).release, null);
     await check('SQLite', () => json('/selftest/sqlite'));
     for (const [name, [ok, detail]] of Object.entries(await json('/selftest/extensions'))) {
         await report('extension ' + name, ok, detail);

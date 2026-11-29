@@ -188,6 +188,8 @@ jobs:
           grep -q '^DONE 1' smoke/selftest.log
           grep -q '^DONE 2' smoke/selftest.log
           if grep -q '^FAIL' smoke/selftest.log; then exit 1; fi
+          # a release build: noirapi must be told to keep Tracy in production mode
+          grep -q '^INFO build: NOIRAPI_RELEASE=1$' smoke/selftest.log
 
       - name: The launch check refuses a changed app
         run: |
