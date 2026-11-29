@@ -257,6 +257,17 @@ built, installed with apt and used this way in WSLg, sign-in and an upgrade with
 Ubuntu 22.04 as the base, .rpm and AppImage, a test matrix over the distros, message boxes. Findings, the distro
 table and how to run and test a build in WSLg: [docs/linux-notes.md](docs/linux-notes.md).
 
+## macOS (planned)
+
+Not started. What a port needs (the code's per-system seams, a thread-safe `libphp.dylib`, signing against the
+integrity list, the build script) and the decisions it waits on: [docs/macos-port.md](docs/macos-port.md).
+
+## Why a thread-safe PHP
+
+The window's requests run side by side on a few PHP threads inside the shell, which needs ZTS; fibers share one
+request's state and cannot serve separate requests, and NTS worker processes would weaken the launch check and need
+`php-cgi` on Windows: [docs/php-threads.md](docs/php-threads.md).
+
 ## Credits
 
 The shell's structure (Rust library + thin `main.rs`, PHP started by the shell) is adapted from

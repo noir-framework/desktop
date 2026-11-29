@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Notes: why a thread-safe PHP** (`docs/php-threads.md`: ZTS against NTS, fibers and worker processes) and **a
+  guide for the macOS port** (`docs/macos-port.md`: the per-system code, PHP as `libphp.dylib`, signing and the
+  integrity list, the build script, open decisions). Found while writing it: `embed.rs`'s `dlopen` flags are Linux's
+  values (`RTLD_GLOBAL = 0x100`), which mean something else on macOS.
 - **`DEB_PACKAGE` in desktop.conf** (Linux): the .deb's package name, e.g. `myapp`. Tauri always names it
   kebab-case of `productName` ("MyApp" -> `my-app`) with no setting for it, and `productName` must stay
   (install folder, menu entry, the Windows installer), so `build-linux.sh` rewrites the finished package's control file.

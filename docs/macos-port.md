@@ -1,0 +1,153 @@
+# Porting the shell to macOS
+
+A guide for whoever builds the macOS version (written 2026-11-29, before any work on a Mac). It says what the shell
+is, where the code differs per system, what macOS will need, and what is still to decide. Nothing here was tried on a
+Mac yet: the points marked **check** are expectations to confirm first.
+
+Read first: [README.md](../README.md) (what the shell does), [linux-notes.md](linux-notes.md) (the last port: most of
+it applies to macOS), [windows-notes.md](windows-notes.md), [php-threads.md](php-threads.md) (why a thread-safe PHP).
+
+## The shell in one paragraph
+
+A Tauri 2 app whose PHP runs **inside its own process**: the app's code is one prebuilt `app.phar`, PHP is an embedded
+thread-safe `libphp` loaded at runtime (never linked into the exe), and `crates/noirapi-php` is the small C SAPI
+between them (`noirapi.dll` / `libnoirapi.so`). Before loading any of it, the exe checks every file against SHA-256
+hashes compiled into it (`build/integrity`, `ShellConfig::sealed`). On Windows the window gets its pages through a
+custom URI scheme; on Linux (and so far on every system that is not Windows) over HTTP on `127.0.0.1` with a token
+(`crates/noirapi-shell/src/loopback.rs`), because WebKitGTK's custom scheme kept no cookies, followed no redirects and
+crashed on uploads. Each app is a sibling repo with a `desktop/` folder (`desktop.conf`, `src-tauri/`, an icon); the
+shell's scripts build it.
+
+## Where the code splits per system today
+
+Everything not Windows is written for Linux. `#[cfg(not(windows))]` already makes macOS take the Linux path, so it may
+compile almost as is; these are the places that are Linux-specific and need a macOS branch (`target_os = "macos"`):
+
+| Where | Today (not Windows) | On macOS |
+| --- | --- | --- |
+| `crates/noirapi-shell-php/src/embed.rs`, `mod os` (`RTLD_NOW`, `RTLD_GLOBAL`) | the constants are Linux's: `RTLD_GLOBAL = 0x100` | **a bug on macOS**: there `RTLD_GLOBAL` is `0x8`, and `0x100` is `RTLD_FIRST`. Use `libc`'s constants or a per-OS value |
+| `embed.rs`, `BRIDGE_FILE` and the `preload` (`libphp.so`) | `libnoirapi.so`, `php/libphp.so` | `libnoirapi.dylib`, `php/libphp.dylib` (also the names in the integrity list and the build script) |
+| `embed.rs`, `use_dll_dir` | nothing (rpath `$ORIGIN` finds `php/lib`) | nothing, if the libraries use `@loader_path` / `@rpath` install names (below) |
+| `crates/noirapi-php/build.rs`, `unix()` | `php-config --includes`, `-lphp` | the same with the macOS PHP's `php-config`; the cdylib must find `libphp.dylib` at runtime by `@rpath` (set an rpath of `@loader_path/php`) |
+| `crates/noirapi-shell-php/src/settings.rs`, `extension_name` | `<name>.so` | `<name>.so` too (PHP's extensions are `.so` on macOS): **check** |
+| `crates/noirapi-shell/src/webview.rs`, `open_outside` | `xdg-open` | `open <url>` |
+| `webview.rs`, `show_download` | D-Bus `FileManager1.ShowItems`, else `xdg-open` | `open -R <path>` (Finder, file selected) |
+| `crates/noirapi-shell/src/alert.rs`, `show` | stderr only | a real dialog: `CFUserNotificationDisplayAlert` (CoreFoundation, works without the app's run loop, like Windows' `MessageBoxW`), or `osascript` as a stopgap |
+| `crates/noirapi-shell/src/lib.rs`, `downloads` | the XDG folder, else `~/Downloads` / `~/Documents` | Tauri's `download_dir()` / `document_dir()` are `~/Downloads` / `~/Documents`: likely fine as is |
+| `lib.rs`, `cloak` / `present` | no cloaking: the window stays hidden until the loading page has painted | **check** that a hidden `WKWebView` still renders and sends `/__noirapi/painted` (a hidden window may throttle `requestAnimationFrame`); `REVEAL_TIMEOUT` (3 s) is the fallback either way |
+| `crates/noirapi-shell-php/src/data.rs` | `secret.key` as a 0600 file | the same, or the Keychain: **a decision for the owner** (below) |
+| `crates/noirapi-shell-php/src/integrity.rs` | no share modes (Linux has none) | the same. A signed `.app` is checked by Gatekeeper at first launch only, so the shell's own check still matters |
+
+Things that should carry over unchanged: `loopback.rs` (token cookie, `Host` check, the app's own port), the
+`http://app.localhost/...` → loopback rebase for OAuth (`webview::on_loopback`), `free_path`, `data.rs`'s folders, the
+PHP thread pool (its 16 MB stack is set explicitly, so macOS's 512 KB default for threads does not matter), OPcache's
+file cache, `X-Noirapi-File`.
+
+## What macOS will need
+
+### Transport: loopback first
+
+Tauri serves a custom scheme on macOS through `WKURLSchemeHandler`. WebKit there is the same engine family as
+WebKitGTK, and custom schemes in `WKWebView` are known to keep no cookies. Start with the loopback transport the
+non-Windows path already takes. **Check**, as on Linux: session and persistent cookies (and after a restart), `303`
+after a POST, a multipart upload with a file, `fetch` with `FormData`, a download, a PDF in a document window
+(WKWebView shows PDFs itself). Also **check** that App Transport Security lets the window load `http://127.0.0.1`
+(IP addresses should be exempt; else `NSAllowsLocalNetworking` in `Info.plist`), and that a socket bound to
+`127.0.0.1` only asks nothing of the firewall or of macOS 15's "local network" permission.
+
+### PHP: a thread-safe `libphp.dylib`, compiled on the Mac
+
+php.net has no macOS binaries, and Homebrew's PHP is NTS and linked to Homebrew's paths. Do what
+`build/docker/php-linux.Dockerfile` and `php-linux-pick.sh` do, natively:
+
+- the same pinned release (8.5.13, its SHA-256 from php.net), `--enable-zts --enable-embed=shared`, the same built-ins
+  as the Linux build (copy its `./configure` line), the rest as shared extensions for `PHP_EXTENSIONS`;
+- `MACOSX_DEPLOYMENT_TARGET` set (the macOS equivalent of the glibc base: the build runs on that version and newer);
+- what macOS itself provides can be linked from the system (zlib, libxml2, libcurl, sqlite3, libiconv): nothing to
+  bundle. The rest (OpenSSL, oniguruma, libzip, libpng/jpeg/freetype for `gd`, ICU for `intl`) bundled into
+  `php/lib`. Homebrew's bottles target the build Mac's own macOS version, so either build those from pinned sources
+  with the deployment target, or accept that minimum;
+- the pick step: `otool -L` instead of `ldd`; `install_name_tool -id @rpath/<lib>` on each library and
+  `-change <old> @loader_path/lib/<lib>` (or `@rpath`) on `libphp.dylib` and every extension, so nothing points at
+  `/opt/homebrew` or `/usr/local`; strip;
+- `opcache.jit` stays off (the shell does not turn it on): JIT under the hardened runtime would need the
+  `allow-jit` entitlement.
+
+Architectures: Apple Silicon (`aarch64-apple-darwin`) first. Intel (`x86_64-apple-darwin`) or a universal build
+(`lipo` of every library) only if the owner wants it.
+
+### Signing, notarization and the integrity list
+
+- Every native file in the `.app` must be signed (ad-hoc at least on Apple Silicon); a build for other Macs needs a
+  Developer ID certificate, the hardened runtime and notarization, else Gatekeeper refuses it.
+- **Signing changes the files**: `codesign` writes the signature into each Mach-O. The integrity list must therefore
+  hash `libphp.dylib`, the extensions, `php/lib/*` and `libnoirapi.dylib` **after** they are signed, and the final
+  signing of the app must not sign them again (no `--deep`; signing the bundle only, or the same signature kept).
+  After the last signing step, check the installed app's files against `build/integrity` (start it: a mismatch stops
+  the launch with "files have been changed or damaged").
+- Under the hardened runtime, `dlopen` accepts only libraries signed by the same team, unless the app has the
+  `com.apple.security.cs.disable-library-validation` entitlement. Sign everything with the same identity.
+- Apple prefers nested code in `Contents/Frameworks`, not `Contents/Resources` (where Tauri's `bundle.resources` and
+  so the shell's `resource_dir()` put `php/` and the bridge). **Check** whether notarization accepts signed dylibs in
+  `Resources/`; if not, the shell needs a macOS path for them (Tauri's `bundle.macOS.frameworks`, and `embed.rs`
+  looking there).
+
+### The window
+
+- Tauri 2 gives a macOS app a default menu when it sets none. **Check** that Cmd+C/V/X/A work in text fields and
+  Cmd+Q/Cmd+W do what the owner wants: without an Edit menu, `WKWebView` gets no copy/paste shortcuts.
+- Closing the last window: a Mac app usually stays running; for these apps quitting is likely right (ask).
+- `data/ui-theme` and the page colours work as on the other systems; **check** the window's own appearance
+  (dark/light title bar) follows it.
+- Files dragged from Finder should reach the page as HTML5 drop events, as on Windows: **check**.
+
+### Packaging
+
+`cargo tauri build --bundles app,dmg`. The data folder is Tauri's `app_local_data_dir()`, `~/Library/Application
+Support/<identifier>/`. An app's `tauri.conf.json` icons need `icons/icon.icns` (`cargo tauri icon` makes it). The
+identifier must not end in `.app`.
+
+## The build script
+
+There is no Docker for macOS, so the build runs natively on the Mac. `build/scripts/build-linux.sh` is the model for a
+`build/scripts/build-macos.sh`:
+
+1. `app.phar` by `build.sh`'s staging (`STAGE_ONLY=1`): it runs in Docker (`stage.Dockerfile`, a Linux PHP for
+   Composer and the phar), which Docker Desktop on the Mac can run as it is; or a native staging if that is simpler;
+2. `build/php-macos`: the PHP build and pick above (pinned, checked, cached between builds);
+3. icons from `assets/icon-source.png` when the app has none;
+4. `libnoirapi.dylib` against that PHP; sign the native files; then the integrity list with the macOS names
+   (`php-macos/` → `php/`);
+5. `cargo tauri build --bundles app,dmg` with a JSON merge patch over the app's `tauri.conf.json`: the Windows resources
+   set to `null`, the macOS ones added (as `build-linux.sh` does), the publisher and copyright, `bundle.macOS`
+   (minimum system version, signing identity, entitlements);
+6. sign and notarize (when there is an identity), and check the result against the integrity list.
+
+Keep the conventions: the app's repo is a sibling of this one; `desktop.conf` drives it (`PHP_EXTENSIONS`, `BIN_NAME`,
+`PUBLISHER`); `APP_BUILD_*` variables reach the app's crate; `UNSEALED=1` for a dev build; nothing of an app is
+written into this repo.
+
+## Checks before calling it done
+
+`build/scripts/gate.sh` runs in Docker for Linux and Windows. On the Mac add the same natively: `cargo fmt --check`,
+`cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (the `noirapi-shell-php` tests need
+`PHP_CONFIG` pointing at the macOS build), and keep the Linux and Windows gate green. Then, with `examples/hello` and a
+real app: install from the `.dmg`, start, the integrity line in `logs/php.log` (in the data folder), cookies and
+sign-in, uploads, a download shown in Finder, a PDF window, an upgrade over an existing data folder, a second app
+side by side, and a tampered `app.phar` refused.
+
+Write each finding into `docs/macos-notes.md`, as [linux-notes.md](linux-notes.md) does: what was seen, measured
+where, and what in the code it is the reason for.
+
+## Decisions for the owner (ask before building on them)
+
+- `secret.key`: a 0600 file as on Linux, or the Keychain (always there on a Mac, unlike libsecret on Linux).
+- Apple Silicon only, or Intel / universal too; the minimum macOS version.
+- A Developer ID and notarization now, or ad-hoc signed builds for testing first.
+- Quit on closing the last window, or stay in the Dock.
+
+## Rules for this repo
+
+It is public. No names of the apps built on the shell, their companies, servers, accounts or local paths in files or
+commit messages: use `MyApp`, `com.example.app`, `report.pdf`, `localhost:8080`. Work on a branch and open a pull
+request against `master` (the default branch; never `main`); keep `master` buildable, as apps build from it.
