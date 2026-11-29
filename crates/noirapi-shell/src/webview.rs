@@ -60,7 +60,7 @@ impl PageColors {
 pub const BROWSER_ARGS: &str =
     "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion";
 
-/// [`BROWSER_ARGS`], plus DevTools on `127.0.0.1:<port>` when `NOIRAPI_DEVTOOLS_PORT` says so, **in debug builds
+/// [`BROWSER_ARGS`], plus the browser's debugging port on `127.0.0.1:<port>` when `NOIRAPI_DEVTOOLS_PORT` says so, **in debug builds
 /// only**: a shipped app never opens it (anything on the PC could drive the signed-in window through it). For tests
 /// that drive the window, e.g. putting files from disk in a file input (the Windows CI). WebView2 157 ignored
 /// `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` once the app passed arguments of its own.
