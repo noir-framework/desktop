@@ -1,0 +1,94 @@
+# The shell on macOS (Apple Silicon), on GitHub's standard hosted runners: free while this repo is public. Large and
+# xlarge macOS runners are always billed: don't use them. The logs and artifacts are public, and runs from forks get
+# no secrets.
+#
+# The macOS port is not finished (docs/macos-port.md), so this runs what works today and grows with it:
+#   1. PHP 8.5.13 thread-safe with the embed SAPI (build/scripts/php-macos.sh), cached
+#   2. rustfmt, clippy (warnings are errors) and the bridge (crates/noirapi-php) for aarch64-apple-darwin
+#   3. cargo test: allowed to fail until the port lands (libnoirapi.so and dlopen's RTLD_GLOBAL are Linux's)
+# Next, as the port lands: examples/hello, then examples/probe and its self-test.
+name: macOS
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST_VERSION: 1.99.1 # as build/docker/tauri.Dockerfile
+  TAURI_CLI_VERSION: 2.12.6
+  CARGO_TERM_COLOR: always
+
+jobs:
+  shell:
+    # pinned, not macos-latest: an image change should be a commit here
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Cache PHP
+        id: php-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/php-zts
+          key: php-zts-${{ runner.os }}-${{ runner.arch }}-macos-15-${{ hashFiles('build/scripts/php-macos.sh') }}
+
+      - name: Build PHP
+        if: steps.php-cache.outputs.cache-hit != 'true'
+        run: build/scripts/php-macos.sh ~/php-zts
+
+      - name: PHP's libraries (Homebrew)
+        if: steps.php-cache.outputs.cache-hit == 'true'
+        run: |
+          build/scripts/php-macos.sh --deps
+          ~/php-zts/bin/php -n -v
+
+      - name: Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy,rustfmt
+          rustup default "$RUST_VERSION"
+          rustc -vV
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Prepare examples
+        run: |
+          for app in examples/*/; do
+            mkdir -p "$app/build/frontend"
+            [ -f "$app/build/build-id" ] || echo ci > "$app/build/build-id"
+            [ -f "$app/build/integrity" ] || : > "$app/build/integrity"
+            [ -f "$app/build/frontend/index.html" ] || cp build/templates/frontend/index.html "$app/build/frontend/"
+            [ -f "$app/src-tauri/icons/icon.ico" ] \
+              || (cd "$app/src-tauri" && npx --yes "@tauri-apps/cli@$TAURI_CLI_VERSION" icon ../assets/icon-source.png -o icons > /dev/null)
+          done
+
+      - name: rustfmt
+        run: cargo fmt --all --check
+
+      - name: clippy
+        env:
+          TAURI_CONFIG: '{"bundle":{"resources":null}}'
+        run: PHP_CONFIG=~/php-zts/bin/php-config cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Bridge (crates/noirapi-php)
+        env:
+          TAURI_CONFIG: '{"bundle":{"resources":null}}'
+        run: |
+          PHP_CONFIG=~/php-zts/bin/php-config cargo build -p noirapi-php --locked
+          ls -l target/debug/libnoirapi.*
+          otool -L target/debug/libnoirapi.dylib
+
+      - name: cargo test (allowed to fail until the port lands)
+        continue-on-error: true
+        env:
+          TAURI_CONFIG: '{"bundle":{"resources":null}}'
+        run: PHP_CONFIG=~/php-zts/bin/php-config DYLD_LIBRARY_PATH=~/php-zts/lib cargo test --workspace --locked
