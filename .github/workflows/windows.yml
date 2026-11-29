@@ -101,67 +101,25 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: The embedded-PHP crash (comes and goes, ~1 run in 15) - which tests, and its stack
-        continue-on-error: true
-        run: |
-          cargo build -p noirapi-php --locked
-          $exe = (cargo test -p noirapi-shell-php --locked --test embed --no-run --message-format=json |
-            ConvertFrom-Json | Where-Object { $_.executable } | Select-Object -Last 1).executable
-          New-Item -ItemType Directory -Force smoke | Out-Null
-          Push-Location crates/noirapi-shell-php
-          $all = (& $exe --list --format terse) -replace ': test$', '' | Where-Object { $_ }
-          # 1. no debugger: in a run that crashes, the tests that never finished
-          foreach ($i in 1..20) {
-            $text = & $exe 2>&1 | Out-String
-            if ($LASTEXITCODE -ne 0) {
-              $done = [regex]::Matches($text, 'test (\S+) \.\.\. ok') | ForEach-Object { $_.Groups[1].Value }
-              "== run ${i}: exit code $('0x{0:X8}' -f $LASTEXITCODE); unfinished: $(($all | Where-Object { $_ -notin $done }) -join ', ')"
-              $text | Set-Content "$env:GITHUB_WORKSPACE\smoke\crash-run-$i.txt"
-            }
-          }
-          # 2. under cdb, as lightly as it goes (no module or thread events): the stack
-          $zip = "php-debug-pack-$env:PHP_VERSION-Win32-vs17-x64.zip"
-          $out = "$env:RUNNER_TEMP\debug.zip"
-          try { Invoke-WebRequest "https://downloads.php.net/~windows/releases/$zip" -OutFile $out }
-          catch { Invoke-WebRequest "https://downloads.php.net/~windows/releases/archives/$zip" -OutFile $out }
-          if ((Get-FileHash $out -Algorithm SHA256).Hash -ne '5dddc779c701e7d752015f136e1e62685d54300e14b68b875bb92273d2470037') {
-            throw 'debug pack: wrong SHA-256'
-          }
-          Expand-Archive $out "$env:RUNNER_TEMP\phpsym"
-          $cdb = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\Debuggers' -Recurse -Filter cdb.exe -ErrorAction SilentlyContinue |
-            Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1 -ExpandProperty FullName
-          $sym = "$env:RUNNER_TEMP\phpsym;$(Split-Path $exe);$env:GITHUB_WORKSPACE\target\debug;srv*$env:RUNNER_TEMP\symcache*https://msdl.microsoft.com/download/symbols"
-          $commands = 'sxi ld; sxi ud; sxi ct; sxi et; sxd av; g; .echo ===STOPPED===; .lastevent; .ecxr; kn 80; .echo ===THREADS===; ~* kn 30; q'
-          foreach ($i in 1..40) {
-            $text = & $cdb -G -lines -y $sym -c $commands $exe 2>&1 | Out-String
-            if ($text -match 'second chance') {
-              "== cdb run ${i}: access violation"
-              $text | Set-Content "$env:GITHUB_WORKSPACE\smoke\crash-cdb-$i.txt"
-              $text.Substring([Math]::Max(0, $text.IndexOf('===STOPPED===')))
-              break
-            }
-          }
-          "== cdb: $i runs"
-          Pop-Location
-
       - name: Bridge and the embedded-PHP tests (on Windows)
         run: |
           cargo build -p noirapi-php --locked
           cargo test -p noirapi-shell-php --locked --no-run
-          # three times: a crash that comes and goes (0xc0000005 seen once in four runs)
+          # 20 times: a race shows only now and then. One crashed ~1 run in 15 (0xC0000005: OPcache's file cache
+          # building its handler table on two threads at once; sapi.c builds it at startup now)
           $failed = 0
-          foreach ($round in 1..3) {
+          foreach ($round in 1..20) {
             "== round $round"
             cargo test -p noirapi-shell-php --locked --test embed 2>&1 | Select-String -Pattern 'test result|FAILED|panicked|error|exit code'
             if ($LASTEXITCODE -ne 0) { $failed++ }
           }
           if ($failed -gt 0) {
-            "== $failed of 3 rounds failed: one test at a time, to see which one ends the process"
+            "== $failed of 20 rounds failed: one test at a time, to see which one ends the process"
             cargo test -p noirapi-shell-php --locked --test embed -- --test-threads=1 --nocapture 2>&1 |
               Select-String -Pattern '^test |test result|exit code|panicked'
           }
           cargo test -p noirapi-shell-php --locked --lib
-          if ($failed -gt 0) { throw "the embedded-PHP tests failed in $failed of 3 rounds" }
+          if ($failed -gt 0) { throw "the embedded-PHP tests failed in $failed of 20 rounds" }
 
       - name: Build examples/hello (native, unsealed)
         if: ${{ !cancelled() }}
