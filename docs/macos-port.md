@@ -29,6 +29,29 @@ are expectations to confirm first.
 - The bundle is 89 MB, and the launch check of its 58 files takes ~0.8 s on the runner.
 - The launch check works on macOS. CI changes one byte of `app.phar`, then plants an extra `php/ext/planted.so`. Both
   times the app shows "files have been changed or damaged … Reinstall" and never starts PHP.
+- **What apps do works in the real window** (`examples/hello`'s `selftest.php`, run by CI with `NOIRAPI_SELFTEST=1`,
+  then `=2` after a restart):
+  - an upload (`FormData`, multipart, 300 KB);
+  - a POST with a 303;
+  - a 1 MB file from PHP (`X-Noirapi-File`), whole and a Range;
+  - an attachment saved to `~/Downloads`;
+  - a web link opened in the browser while the window stays;
+  - session and remember-me cookies, localStorage and SQLite rows, the last three across a restart (the session cookie
+    goes, as it should);
+  - DNS, TCP, http and https from PHP (streams and curl);
+  - all 17 extensions doing real work (e.g. sodium Ed25519, intl, gd, zip).
+- **Found by it, fixed: PHP must be linked with a two-level namespace.**
+  - The symptom: the first https call from PHP crashed the app.
+  - What lldb showed: `openssl.so`'s `SSL_CTX_new` ran Apple's BoringSSL, which WebKit loads into every app with a
+    webview.
+  - The cause: PHP's bundled libtool links extensions with `-flat_namespace -undefined suppress` unless
+    `MACOSX_DEPLOYMENT_TARGET` is a 10.x, so every symbol went to the first loaded library with that name. The PHP
+    command line worked, because no WebKit is loaded there.
+  - The fix: `php-macos.sh` rewrites the generated libtool to `-undefined dynamic_lookup`, and fails if `libphp` or
+    an extension is still flat (`otool -hv` must show `TWOLEVEL`). The same applies to a macOS PHP built any other
+    way.
+- WebKit pauses the timers of a window that is fully covered (here by the browser it opened). The page carries on when
+  the window shows again; tests must not wait on a timer while the window is hidden.
 - Not for shipping yet:
   - there is no Developer ID or notarization;
   - Homebrew's libraries target the macOS they were built for (the minimum version is still to decide);
@@ -61,8 +84,8 @@ compile almost as is; these are the places that are Linux-specific and need a ma
 | `embed.rs`, `use_dll_dir` | nothing (rpath `$ORIGIN` finds `php/lib`) | nothing, if the libraries use `@loader_path` / `@rpath` install names (below) |
 | `crates/noirapi-php/build.rs`, `unix()` | `php-config --includes`, `-lphp` | the same with the macOS PHP's `php-config`; the cdylib must find `libphp.dylib` at runtime by `@rpath` (set an rpath of `@loader_path/php`) |
 | `crates/noirapi-shell-php/src/settings.rs`, `extension_name` | `<name>.so` | `<name>.so` too (PHP's extensions are `.so` on macOS): **check** |
-| `crates/noirapi-shell/src/webview.rs`, `open_outside` | `xdg-open` | `open <url>` |
-| `webview.rs`, `show_download` | D-Bus `FileManager1.ShowItems`, else `xdg-open` | `open -R <path>` (Finder, file selected) |
+| `crates/noirapi-shell/src/webview.rs`, `open_outside` | `xdg-open` | **done**: `open <url>` (CI: Safari opens) |
+| `webview.rs`, `show_download` | D-Bus `FileManager1.ShowItems`, else `xdg-open` | **done**: `open -R <path>` (Finder, file selected; not checked by CI) |
 | `crates/noirapi-shell/src/alert.rs`, `show` | stderr only | a real dialog: `CFUserNotificationDisplayAlert` (CoreFoundation, works without the app's run loop, like Windows' `MessageBoxW`), or `osascript` as a stopgap |
 | `crates/noirapi-shell/src/lib.rs`, `downloads` | the XDG folder, else `~/Downloads` / `~/Documents` | Tauri's `download_dir()` / `document_dir()` are `~/Downloads` / `~/Documents`: likely fine as is |
 | `lib.rs`, `cloak` / `present` | no cloaking: the window stays hidden until the loading page has painted | **check** that a hidden `WKWebView` still renders and sends `/__noirapi/painted` (a hidden window may throttle `requestAnimationFrame`); `REVEAL_TIMEOUT` (3 s) is the fallback either way |
