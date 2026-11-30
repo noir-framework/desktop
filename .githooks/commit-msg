@@ -1,0 +1,4 @@
+#!/bin/sh
+# Checks the message against commitlint.config.js before the commit is made (CONTRIBUTING.md). Turn it on once per
+# clone: git config core.hooksPath .githooks
+exec npx --yes -p @commitlint/cli@21.3.0 -p @commitlint/config-conventional@21.3.0 commitlint --edit "$1"
