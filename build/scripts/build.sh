@@ -42,6 +42,8 @@ REBUILD=${2:-}
 ENV_PUBLISHER=${PUBLISHER:-}
 ENV_COPYRIGHT=${COPYRIGHT:-}
 source "$DESKTOP/desktop.conf"
+# the build's test- containers carry the app's name (limits.sh)
+LIMITS_PROJECT=${BIN_NAME:-app}
 PUBLISHER=${ENV_PUBLISHER:-${PUBLISHER:-}}
 COPYRIGHT=${ENV_COPYRIGHT:-${COPYRIGHT:-}}
 if [ -z "$PUBLISHER" ] && [ -z "${STAGE_ONLY:-}" ]; then
@@ -58,7 +60,7 @@ HOST_IDS=(-e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)")
 image() { # name dockerfile
     if [ "$REBUILD" = "--rebuild" ] || ! docker image inspect "$1" > /dev/null 2>&1; then
         echo "== docker build $1"
-        docker build "${BUILD_LIMITS[@]}" -t "$1" -f "$SHELL_REPO/build/docker/$2" "$SHELL_REPO/build/docker"
+        capped_build -t "$1" -f "$SHELL_REPO/build/docker/$2" "$SHELL_REPO/build/docker"
     fi
 }
 
@@ -70,7 +72,7 @@ if [ -z "${SKIP_STAGE:-}" ]; then
     echo "== PHP for Windows [${PHP_EXTENSIONS:-}] -> build/php-win"
     rm -rf "$DESKTOP/build/php-win"
     mkdir -p "$DESKTOP/build/php-win"
-    docker run --rm "${LIMITS[@]}" "${HOST_IDS[@]}" -e EXTENSIONS="${PHP_EXTENSIONS:-}" -v "$DESKTOP/build/php-win:/out" "$PHP_IMAGE"
+    capped_run php-win "${HOST_IDS[@]}" -e EXTENSIONS="${PHP_EXTENSIONS:-}" -v "$DESKTOP/build/php-win:/out" "$PHP_IMAGE"
     # an older build's layout (php8ts.dll next to the exe): gone, the exe imports nothing of PHP now
     rm -f "$DESKTOP/build/php8ts.dll"
     # the CA bundle PHP's https calls check servers with (php.net's PHP ships none: curl error 60), checked here and
@@ -83,7 +85,7 @@ if [ -z "${SKIP_STAGE:-}" ]; then
     # writable: PRE_STAGE builds into the app, staging into <desktop>/build)
     APP_DIR=$(cd "$DESKTOP/${APP_ROOT:?desktop.conf: APP_ROOT}" && pwd)
     PARENT_DIR=$(dirname "$SHELL_REPO")
-    docker run --rm "${LIMITS[@]}" --user "$(id -u):$(id -g)" -e HOME=/tmp/stage-home \
+    capped_run stage --user "$(id -u):$(id -g)" -e HOME=/tmp/stage-home \
         -e PHP_BIN=php -e COMPOSER_BIN=/usr/local/bin/composer \
         -v "$PARENT_DIR:$PARENT_DIR:ro" -v "$APP_DIR:$APP_DIR" -v "$DESKTOP:$DESKTOP" -w "$SHELL_REPO" \
         "$STAGE_IMAGE" "$SHELL_REPO/build/scripts/stage-app.sh" "$DESKTOP"
@@ -106,7 +108,7 @@ cp "$SHELL_REPO/build/templates/windows/hooks.nsh" "$DESKTOP/build/windows/hooks
 
 if [ ! -f "$DESKTOP/src-tauri/icons/icon.ico" ]; then
     echo "== icons from assets/icon-source.png"
-    docker run --rm "${LIMITS[@]}" "${HOST_IDS[@]}" -v "$DESKTOP:/src" "$TAURI_IMAGE" sh -c '
+    capped_run icons "${HOST_IDS[@]}" -v "$DESKTOP:/src" "$TAURI_IMAGE" sh -c '
         cd /src/src-tauri && cargo tauri icon ../assets/icon-source.png -o icons > /dev/null \
         && chown -R "$HOST_UID:$HOST_GID" icons'
 fi
@@ -150,7 +152,7 @@ echo "== cross-compile $BIN_NAME for $TARGET and bundle NSIS"
 mkdir -p "$DESKTOP/dist"
 # sources are copied into the container (Tauri writes src-tauri/gen/ while building); cargo's registry, the MSVC/SDK
 # download of cargo-xwin and the target dir stay in named volumes between builds
-docker run --rm "${LIMITS[@]}" "${HOST_IDS[@]}" \
+capped_run build-windows "${HOST_IDS[@]}" \
     -e TARGET="$TARGET" -e SHELL_REL="$SHELL_REL" -e APP_REL="$APP_REL" -e LOCK_REL="$LOCK_REL" -e BIN_NAME="$BIN_NAME" \
     -e COPY="${COPY[*]}" -e UNSEALED="${UNSEALED:-}" \
     -e PUBLISHER="$PUBLISHER" -e COPYRIGHT="$COPYRIGHT" -e USER_TAURI_CONFIG="${TAURI_CONFIG:-}" "${APP_BUILD_ENV[@]}" \

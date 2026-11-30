@@ -35,6 +35,8 @@ ENV_PUBLISHER=${PUBLISHER:-}
 ENV_COPYRIGHT=${COPYRIGHT:-}
 # shellcheck source=/dev/null
 source "$DESKTOP/desktop.conf"
+# the build's test- containers carry the app's name (limits.sh)
+LIMITS_PROJECT=${BIN_NAME:-app}
 PUBLISHER=${ENV_PUBLISHER:-${PUBLISHER:-}}
 COPYRIGHT=${ENV_COPYRIGHT:-${COPYRIGHT:-}}
 if [ -z "$PUBLISHER" ]; then
@@ -49,7 +51,7 @@ HOST_IDS=(-e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)")
 image() { # name dockerfile
     if [ "$REBUILD" = "--rebuild" ] || ! docker image inspect "$1" > /dev/null 2>&1; then
         echo "== docker build $1"
-        docker build "${BUILD_LIMITS[@]}" -t "$1" -f "$SHELL_REPO/build/docker/$2" "$SHELL_REPO/build/docker"
+        capped_build -t "$1" -f "$SHELL_REPO/build/docker/$2" "$SHELL_REPO/build/docker"
     fi
 }
 image "$PHP_IMAGE" php-linux.Dockerfile
@@ -63,7 +65,7 @@ fi
 echo "== PHP for Linux [${PHP_EXTENSIONS:-}] -> build/php-linux"
 rm -rf "$DESKTOP/build/php-linux"
 mkdir -p "$DESKTOP/build/php-linux"
-docker run --rm "${LIMITS[@]}" "${HOST_IDS[@]}" -e EXTENSIONS="${PHP_EXTENSIONS:-}" -v "$DESKTOP/build/php-linux:/out" "$PHP_IMAGE"
+capped_run php-linux "${HOST_IDS[@]}" -e EXTENSIONS="${PHP_EXTENSIONS:-}" -v "$DESKTOP/build/php-linux:/out" "$PHP_IMAGE"
 # the CA bundle, for a system without one of its own (the shell prefers the system's: settings::ca_bundle)
 (cd "$SHELL_REPO/build/ca" && sha256sum -c --quiet cacert.pem.sha256)
 cp "$SHELL_REPO/build/ca/cacert.pem" "$DESKTOP/build/php-linux/cacert.pem"
@@ -80,7 +82,7 @@ fi
 # the app's icons, made from its source image when it has none yet (generated, not committed), as build.sh does
 if [ ! -f "$DESKTOP/src-tauri/icons/32x32.png" ]; then
     echo "== icons from assets/icon-source.png"
-    docker run --rm "${LIMITS[@]}" "${HOST_IDS[@]}" -v "$DESKTOP:/src" "$TAURI_IMAGE" sh -c '
+    capped_run icons "${HOST_IDS[@]}" -v "$DESKTOP:/src" "$TAURI_IMAGE" sh -c '
         cd /src/src-tauri && cargo tauri icon ../assets/icon-source.png -o icons > /dev/null \
         && chown -R "$HOST_UID:$HOST_GID" icons'
 fi
@@ -116,7 +118,7 @@ EOF
 echo "== compile $BIN_NAME for Linux x64 (Debian 12) and bundle the .deb"
 mkdir -p "$DESKTOP/dist"
 rm -f "$DESKTOP/dist"/*.deb # only this build's package, whatever an earlier one was named
-docker run --rm "${LIMITS[@]}" "${HOST_IDS[@]}" \
+capped_run build-linux "${HOST_IDS[@]}" \
     -e SHELL_REL="$SHELL_REL" -e APP_REL="$APP_REL" -e BIN_NAME="$BIN_NAME" -e COPY="${COPY[*]}" \
     -e LINUX_CONFIG="$LINUX_CONFIG" -e USER_TAURI_CONFIG="${TAURI_CONFIG:-}" -e UNSEALED="${UNSEALED:-}" \
     -e DEB_PACKAGE="${DEB_PACKAGE:-}" \
