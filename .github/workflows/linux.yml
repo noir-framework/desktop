@@ -159,30 +159,38 @@ jobs:
         timeout-minutes: 15
         run: .github/scripts/linux-guard-tests.sh smoke/guard
 
-      # the self-test's page never loaded on this runner (the loading page stayed), while it does in an ubuntu:24.04
-      # container: for the record, the kernel's AppArmor denials, then the app with WebKit's sandbox off, then with the
-      # sandbox on and unprivileged user namespaces allowed (Ubuntu 24.04 restricts them; bwrap needs them)
+      # the self-test's page never loaded on this runner (the loading page stayed, PHP saw only the shell's warm-up),
+      # while it does in an ubuntu:24.04 container; neither WebKit's sandbox off nor user namespaces allowed changed
+      # that. For the record: the runner's proxy variables, the app's connections and its port, then the app with
+      # WebKit's DMA-BUF renderer off and with compositing off (both known to stall pages on GPU-less machines)
       - name: Why the page did not load (for the record)
         if: ${{ failure() && steps.install.outcome == 'success' }}
         run: |
           set +e # a record: every try runs, whatever the one before it did (pkill finds nothing, a grep matches nothing)
           base="$HOME/.local/share/org.noirapi.hello"
-          sudo dmesg | grep -iE 'apparmor="DENIED"|bwrap|userns' | tail -20 || true
+          echo "== proxy variables: $(env | grep -ciE '^[a-z_]*proxy=') set"
+          env | grep -iE '^[a-z_]*proxy=' | sed 's/=.*//'
           try() { # label, env...
             local label=$1; shift
             pkill -x hello; sleep 1; rm -rf "$base"
             env NOIRAPI_SELFTEST=1 "$@" hello > "smoke/try-$label.out" 2>&1 &
             local pid=$!
             for _ in $(seq 40); do grep -qs '^DONE 1' "$base/selftest.log" && break; sleep 1; done
-            import -window root "smoke/try-$label.png" || true
-            echo "$label: $(grep -qs '^DONE 1' "$base/selftest.log" && echo 'the page ran (DONE 1)' || echo 'the page did not run'); \
-              requests: $(grep -c ' GET \| POST ' "$base/logs/php.log" 2> /dev/null)"
+            import -window root "smoke/try-$label.png"
+            echo "== $label: $(grep -qs '^DONE 1' "$base/selftest.log" && echo 'the page ran (DONE 1)' || echo 'the page did not run');" \
+              "PHP requests: $(grep -c ' GET \| POST ' "$base/logs/php.log" 2> /dev/null)"
+            if [ "$label" = as-is ]; then
+              echo "-- listening:"; ss -ltnp | grep -E 'hello|WebKit'
+              echo "-- connections:"; ss -tnp | grep -E 'hello|WebKit'
+              port=$(ss -ltnp | grep '"hello"' | grep -oE '127\.0\.0\.1:[0-9]+' | head -1)
+              echo "-- curl http://$port/ (the gate answers without its token): $(curl -s -m 5 -o /dev/null -w '%{http_code}' "http://$port/")"
+              echo "-- WebKit's processes:"; ps -eo pid,ppid,comm | grep -E 'hello|WebKit'
+            fi
             kill "$pid" 2> /dev/null; wait "$pid" 2> /dev/null
           }
-          try sandbox-off WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          try userns-allowed
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+          try as-is
+          try dmabuf-off WEBKIT_DISABLE_DMABUF_RENDERER=1
+          try compositing-off WEBKIT_DISABLE_COMPOSITING_MODE=1
 
       - name: Upload the run's logs and screenshots
         if: always()
