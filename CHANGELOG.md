@@ -20,6 +20,12 @@
     can switch the web view's developer extras back on. `WEBKIT_INSPECTOR_HTTP_SERVER` served the window to any
     browser as an inspectable target, developer extras off or not. `docs/linux-notes.md` has the checks, before and
     after, on Debian 12.
+  - Linux: the variables that load code into the app or WebKit's processes go too: `LD_PRELOAD`, `LD_AUDIT`,
+    `LD_LIBRARY_PATH`, `GTK_MODULES`, GTK's and GIO's module paths, gdk-pixbuf's and GStreamer's plugins, and
+    `WEBKIT_EXEC_PATH`. A preloaded library has already run in the app by `main()`, but no longer reaches the page's
+    process. A release build also ends when its memory holds code from outside the system's folders and its own
+    (`/proc/self/maps`, every second). That catches modules named in the user's GTK `settings.ini`, which GTK loads at
+    start whatever the environment says, and a preloaded library that does not hide.
 
   Debug builds keep every switch, and `NOIRAPI_DEVTOOLS_PORT` still opens DevTools there. So a live DevTools check
   of an app now needs a debug build of it. The Windows CI checks it in real windows. In the debug build, the app's own

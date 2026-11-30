@@ -846,6 +846,25 @@ fn cloak(_window: &WebviewWindow<Wry>, _on: bool) -> bool {
 /// first thing seen, however quick PHP was), or shows why it could not start.
 fn open_when_ready(handle: &AppHandle, config: &ShellConfig) {
     let result = start_php(handle, config);
+    // php.log is open now and GTK up: code GTK loaded from outside the system's and the app's folders (the user's
+    // settings.ini modules) ends a release build (guard); a debug build notes it
+    #[cfg(target_os = "linux")]
+    {
+        let mut own: Vec<String> = Vec::new();
+        let exe_dir = std::env::current_exe().ok().and_then(|exe| exe.parent().map(std::path::Path::to_path_buf));
+        for dir in [exe_dir, handle.path().resource_dir().ok()].into_iter().flatten() {
+            own.push(format!("{}/", dir.display().to_string().trim_end_matches('/')));
+        }
+        guard::watch_code(own, |files| {
+            let files = files.join(", ");
+            if cfg!(debug_assertions) {
+                noirapi_shell_php::embed::note(&format!("guard: code from outside the system's folders: {files}"));
+            } else {
+                noirapi_shell_php::embed::note(&format!("exit: code from outside the system's folders: {files}"));
+                end_now(1);
+            }
+        });
+    }
     // php.log is open now, and WebView2's browser still starting: whatever opened it, a debugging port ends a release
     // build (guard); a debug build notes it (NOIRAPI_DEVTOOLS_PORT)
     #[cfg(windows)]

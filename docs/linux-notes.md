@@ -153,8 +153,24 @@ Checked 2026-11-30 on Debian 12 (WebKitGTK 4.1, GTK 3) with a release build of `
 
 GTK's inspector matters because it edits any object's properties: the web view's `enable-developer-extras` brings
 back WebKit's "Inspect Element". `php.log` names the variables a release build removed ("webview: a release build
-ignores …"). Debug builds keep all of them. Not covered: code loaded into the process (`LD_PRELOAD`, `GTK_MODULES`),
-which can do anything the app can.
+ignores …"). Debug builds keep all of them.
+
+Code loaded into the app can do anything the app can. Checked the same way, with a test library that marks each
+process it is loaded into:
+
+| Way in | Before | Now |
+|---|---|---|
+| `LD_PRELOAD` | the app, WebKit's web and network processes, `dbus-launch` | the app only: the loader runs it before `main()`, so the variable leaves only WebKit's processes. The library is found in the app's memory, and the app ends |
+| `GTK_MODULES` | the app and WebKit's web process | removed: nowhere |
+| `gtk-modules=/path/lib.so` in `~/.config/gtk-3.0/settings.ini` | the app | GTK loads it, the app finds it, and it ends ("exit: code from outside the system's folders: …") |
+
+The rest of the variables that load code (`guard::LOADS_CODE`: GTK's and GIO's module paths, gdk-pixbuf's and
+GStreamer's plugins, `WEBKIT_EXEC_PATH`, `LD_AUDIT`, `LD_LIBRARY_PATH`) are removed too. The app's own libraries are
+found by rpath, so `LD_LIBRARY_PATH` is not needed. The app looks at its memory map (`/proc/self/maps`) every second:
+executable code from outside `/usr`, `/lib*`, `/opt` and the app's own folders ends a release build (a debug build
+only notes it). A library preloaded before `main()` that hides itself from `/proc/self/maps` is not caught, and
+neither is root (`/etc/ld.so.preload`). An AppImage build, run from `/tmp/.mount_*`, counts that folder as its own
+through its exe's folder; check it there when it comes.
 
 ## Which distros a build runs on, and how to test them
 

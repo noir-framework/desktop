@@ -14,6 +14,10 @@
 //! 4. Linux, [`block_gtk_inspector`]: GTK's inspector (`Ctrl+Shift+I`, `Ctrl+Shift+D` in any of the app's windows,
 //!    once the user's `org.gtk.Settings.Debug enable-inspector-keybinding` is on) does not open. It edits any object's
 //!    properties, the web view's `enable-developer-extras` too, which brings back the web inspector.
+//! 5. Linux, [`watch_code`]: code loaded from outside the system's folders and the app's ends the app. GTK loads the
+//!    modules the user's `~/.config/gtk-3.0/settings.ini` names (`gtk-modules=/path/to/lib.so`) when it starts, which
+//!    no variable can stop. A debug build only notes it. Code loaded before `main()` (`LD_PRELOAD`) has run by then
+//!    and can hide; [`drop_env`] still keeps it out of the web view's processes, the page's among them.
 
 use std::ffi::OsString;
 use std::time::Duration;
@@ -26,6 +30,77 @@ pub const POLICY_KEY: &str = r"Software\Policies\Microsoft\Edge\WebView2";
 /// another profile folder.
 pub const POLICY_SETTINGS: [&str; 3] = ["AdditionalBrowserArguments", "BrowserExecutableFolder", "UserDataFolder"];
 
+/// Variables that load code into the app's process or the web view's (Linux): the dynamic loader's (`LD_PRELOAD` has
+/// run in the app's own process by `main()`, but leaves the web view's alone), GTK's modules and their search paths,
+/// `GIO`'s, `gdk-pixbuf`'s and `GStreamer`'s plugins (the web view's media), the web view's own processes and injected
+/// bundle. The app's
+/// libraries are found by rpath (`$ORIGIN`), never by `LD_LIBRARY_PATH`; an input method chosen by name
+/// (`GTK_IM_MODULE`) stays.
+pub const LOADS_CODE: [&str; 17] = [
+    "LD_PRELOAD",
+    "LD_AUDIT",
+    "LD_LIBRARY_PATH",
+    "GTK_MODULES",
+    "GTK3_MODULES",
+    "GTK_PATH",
+    "GTK_EXE_PREFIX",
+    "GTK_IM_MODULE_FILE",
+    "GIO_EXTRA_MODULES",
+    "GDK_PIXBUF_MODULE_FILE",
+    "GDK_PIXBUF_MODULEDIR",
+    "GST_PLUGIN_PATH",
+    "GST_PLUGIN_PATH_1_0",
+    "GST_PLUGIN_SYSTEM_PATH",
+    "GST_PLUGIN_SYSTEM_PATH_1_0",
+    "WEBKIT_EXEC_PATH",
+    "WEBKIT_INJECTED_BUNDLE_PATH",
+];
+
+/// Where code may come from on Linux, besides the app's own folders ([`watch_code`]): the system's, root's to write.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub const SYSTEM_CODE: [&str; 5] = ["/usr/", "/lib/", "/lib64/", "/lib32/", "/opt/"];
+
+/// The files mapped as code (executable) in `maps` (`/proc/self/maps`) from outside [`SYSTEM_CODE`] and `own`
+/// (the app's folders): each once, in order. Anonymous memory, `[vdso]` and the like are not files.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[must_use]
+pub fn foreign_code(maps: &str, own: &[&str]) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for line in maps.lines() {
+        let mut fields = line.splitn(6, ' ');
+        let perms = fields.nth(1).unwrap_or("");
+        let path = fields.nth(3).unwrap_or("").trim_start();
+        let path = path.strip_suffix(" (deleted)").unwrap_or(path);
+        if !perms.contains('x') || !path.starts_with('/') || path.starts_with("/memfd:") {
+            continue;
+        }
+        let allowed = SYSTEM_CODE.iter().chain(own).any(|dir| !dir.is_empty() && path.starts_with(dir));
+        if !allowed && !found.iter().any(|seen| seen == path) {
+            found.push(path.to_string());
+        }
+    }
+    found
+}
+
+/// Calls `found` once, with [`foreign_code`]'s files, when the process holds any; looks every second until then.
+/// `own`: the app's folders (its exe's, its resources'), each ending in `/`.
+#[cfg(target_os = "linux")]
+pub fn watch_code(own: Vec<String>, found: impl FnOnce(Vec<String>) + Send + 'static) {
+    std::thread::spawn(move || {
+        let own: Vec<&str> = own.iter().map(String::as_str).collect();
+        loop {
+            if let Ok(maps) = std::fs::read_to_string("/proc/self/maps") {
+                let foreign = foreign_code(&maps, &own);
+                if !foreign.is_empty() {
+                    found(foreign);
+                    return;
+                }
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    });
+}
+
 /// WebView2's browser process: the one of the app's child processes that would listen on a debugging port.
 pub const BROWSER_EXE: &str = "msedgewebview2.exe";
 
@@ -35,7 +110,8 @@ const WATCH_EVERY: Duration = Duration::from_millis(250);
 /// The variables among `names` a release build removes ([`drop_env`]): WebView2's own (`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`,
 /// `WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER`, `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`, `WEBVIEW2_USER_DATA_FOLDER`, …) and
 /// `WebKitGTK`'s inspector servers (`WEBKIT_INSPECTOR_SERVER`, `WEBKIT_INSPECTOR_HTTP_SERVER`), and `GTK_DEBUG`. Each
-/// is a developer's switch, and each opened an inspector in an installed app. A debug build keeps them.
+/// is a developer's switch, and each opened an inspector in an installed app. Then [`LOADS_CODE`]. A debug build keeps
+/// them.
 #[must_use]
 pub fn env_overrides(debug: bool, names: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
     if debug {
@@ -44,7 +120,10 @@ pub fn env_overrides(debug: bool, names: impl IntoIterator<Item = OsString>) -> 
     // Windows' variable names ignore case
     let switch = |name: &str| {
         let name = name.to_ascii_uppercase();
-        name.starts_with("WEBVIEW2_") || name.starts_with("WEBKIT_INSPECTOR") || name == "GTK_DEBUG"
+        name.starts_with("WEBVIEW2_")
+            || name.starts_with("WEBKIT_INSPECTOR")
+            || name == "GTK_DEBUG"
+            || LOADS_CODE.contains(&name.as_str())
     };
     names.into_iter().filter(|name| name.to_str().is_some_and(switch)).collect()
 }
@@ -309,6 +388,9 @@ mod tests {
                 "WEBKIT_INSPECTOR_SERVER",
                 "GTK_DEBUG",
                 "GTK_THEME",
+                "LD_PRELOAD",
+                "GTK_MODULES",
+                "GTK_IM_MODULE",
                 "NOIRAPI_DEVTOOLS_PORT",
                 "MY_WEBVIEW2_X",
             ]
@@ -320,7 +402,9 @@ mod tests {
                 "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
                 "webview2_pipe_for_script_debugger",
                 "WEBKIT_INSPECTOR_SERVER",
-                "GTK_DEBUG"
+                "GTK_DEBUG",
+                "LD_PRELOAD",
+                "GTK_MODULES",
             ]
             .map(OsString::from)
         );
@@ -356,6 +440,25 @@ mod tests {
             "another app's, or a channel"
         );
         assert_eq!(refusing(&[], "hello.exe", ""), Vec::<String>::new());
+    }
+
+    #[test]
+    fn code_from_outside_the_systems_and_the_apps_folders_is_foreign() {
+        let maps = "\
+55d0c0000000-55d0c0100000 r-xp 00000000 08:01 123  /usr/bin/hello
+7f0000000000-7f0000100000 r-xp 00000000 08:01 124  /usr/lib/x86_64-linux-gnu/libgtk-3.so.0.2406.32
+7f0000200000-7f0000300000 r-xp 00000000 08:01 125  /home/app/libmarker.so
+7f0000300000-7f0000400000 r--p 00000000 08:01 125  /home/app/notes.so
+7f0000400000-7f0000500000 r-xp 00000000 08:01 126  /tmp/x.so (deleted)
+7f0000500000-7f0000600000 r-xp 00000000 08:01 125  /home/app/libmarker.so
+7f0000600000-7f0000700000 r-xp 00000000 08:01 127  /tmp/.mount_App/usr/lib/libphp.so
+7f0000700000-7f0000800000 rwxp 00000000 00:00 0
+7f0000800000-7f0000900000 r-xp 00000000 00:01 9    /memfd:jit (deleted)
+7ffd00000000-7ffd00001000 r-xp 00000000 00:00 0    [vdso]
+";
+        assert_eq!(foreign_code(maps, &["/tmp/.mount_App/"]), ["/home/app/libmarker.so", "/tmp/x.so"]);
+        assert_eq!(foreign_code(maps, &["/tmp/"]), ["/home/app/libmarker.so"]);
+        assert_eq!(foreign_code("", &[]), Vec::<String>::new());
     }
 
     #[test]
