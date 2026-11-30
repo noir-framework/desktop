@@ -152,6 +152,8 @@ jobs:
           if grep -q '^FAIL' smoke/selftest.log; then exit 1; fi
           # a release build: noirapi must be told to keep Tracy in production mode
           grep -q '^INFO build: NOIRAPI_RELEASE=1$' smoke/selftest.log
+          # how long the starts took (this runner's portal never answers: about 25 s, docs/linux-notes.md)
+          grep -h 'startup: PHP up\|window: to the app' smoke/php-selftest-*.log
 
       - name: Inspectors and foreign code stay out (linux-guard-tests.sh)
         # also after a failed self-test, but not without the app and its desktop

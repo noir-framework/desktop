@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **`php.log` tells how long a start took**: "startup: PHP up 0.8 s after launch", and the first page's line has its
+  time too. On Linux a start of 20 s or more names the usual cause: a desktop portal that is installed but never
+  answers holds every GTK 3 application about 25 s (D-Bus's default timeout), ours as any other. A plain
+  `Gtk.Application` took 25.1 s against such a portal and 0.0 s without. GitHub's Ubuntu runner has one.
+  `docs/linux-notes.md` ("A start that takes 25 s") says what to check; the fix is the machine's.
 - **A slow machine's window no longer stays on the loading page.** PHP starts on its own thread while the main
   thread builds the window. Once PHP was ready, the shell waited at most 3 s, then sent the window to the app's first
   page. A window not built by then was sent nowhere and stayed on "Starting…" for good: a GitHub Linux runner without a
