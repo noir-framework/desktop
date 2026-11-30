@@ -2,8 +2,8 @@
 # billed: don't use them). The logs and artifacts are public, and runs from forks get no secrets.
 #
 #   1. examples/hello's app.phar (stage-app.sh), as the Windows workflow stages it
-#   2. the Linux build images (build/docker: php-linux, PHP compiled from php.net's source; tauri-linux), kept in
-#      GitHub's cache
+#   2. the Linux build images (build/docker: php-linux, PHP compiled from php.net's source; tauri-linux), built by
+#      build-linux.sh and kept in GitHub's cache
 #   3. examples/hello's .deb (build/scripts/build-linux.sh: compiled on Debian 12), installed with apt on Ubuntu 24.04,
 #      as a user installs it
 #   4. the self-test in the real window (examples/hello/app/htdocs/selftest.php), on Xvfb with a window manager, over
@@ -47,27 +47,18 @@ jobs:
              && chown -R $(id -u):$(id -g) examples/hello/build"
           ls -la examples/hello/build
 
-      - uses: docker/setup-buildx-action@v3
-
-      - name: 'Image: PHP for Linux (php-linux.Dockerfile)'
-        uses: docker/build-push-action@v6
+      # the build images, as build-linux.sh builds them (tauri-linux starts FROM php-linux, so both in the local
+      # Docker), kept in GitHub's cache as one compressed `docker save` until their Dockerfiles change
+      - name: Build images from the cache
+        id: images
+        uses: actions/cache/restore@v4
         with:
-          context: build/docker
-          file: build/docker/php-linux.Dockerfile
-          tags: ${{ env.PHP_IMAGE }}
-          load: true
-          cache-from: type=gha,scope=php-linux
-          cache-to: type=gha,mode=max,scope=php-linux
+          path: ~/linux-images.tar.zst
+          key: linux-images-${{ hashFiles('build/docker/php-linux.Dockerfile', 'build/docker/php-linux-pick.sh', 'build/docker/tauri-linux.Dockerfile') }}
 
-      - name: 'Image: Rust and Tauri for Linux (tauri-linux.Dockerfile)'
-        uses: docker/build-push-action@v6
-        with:
-          context: build/docker
-          file: build/docker/tauri-linux.Dockerfile
-          tags: ${{ env.TAURI_IMAGE }}
-          load: true
-          cache-from: type=gha,scope=tauri-linux
-          cache-to: type=gha,mode=max,scope=tauri-linux
+      - name: Load the build images
+        if: steps.images.outputs.cache-hit == 'true'
+        run: zstd -dc ~/linux-images.tar.zst | docker load
 
       - name: Build examples/hello (.deb, build-linux.sh)
         # DOCKER_DISK=none: no disk I/O caps on the runner (limits.sh); the images are there, so not built again
@@ -75,7 +66,18 @@ jobs:
           SKIP_STAGE=1 DOCKER_DISK=none build/scripts/build-linux.sh examples/hello
           ls -la examples/hello/dist
 
+      - name: Keep the build images
+        if: steps.images.outputs.cache-hit != 'true'
+        run: docker save "$PHP_IMAGE" "$TAURI_IMAGE" | zstd -T0 -3 > ~/linux-images.tar.zst && ls -la ~/linux-images.tar.zst
+
+      - if: steps.images.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/linux-images.tar.zst
+          key: ${{ steps.images.outputs.cache-primary-key }}
+
       - name: Install it (apt), and a desktop to run it on
+        id: install
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ./examples/hello/dist/*.deb
@@ -147,7 +149,8 @@ jobs:
           grep -q '^INFO build: NOIRAPI_RELEASE=1$' smoke/selftest.log
 
       - name: Inspectors and foreign code stay out (linux-guard-tests.sh)
-        if: ${{ !cancelled() }}
+        # also after a failed self-test, but not without the app and its desktop
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         timeout-minutes: 15
         run: .github/scripts/linux-guard-tests.sh smoke/guard
 
