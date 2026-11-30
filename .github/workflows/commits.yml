@@ -1,0 +1,36 @@
+# Every commit since the rule began follows commitlint.config.js: a Conventional Commits header and a body that says
+# why (CONTRIBUTING.md). On a pull request that is its commits; on master, the squash commits the PRs became, which
+# are the history that stays.
+name: Commits
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  commitlint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          # a pull request: its own commits (the merge ref would add a merge commit, which commitlint skips anyway)
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+
+      - name: commitlint
+        run: |
+          # the rule began with the commit that added commitlint.config.js; older history is left as it is
+          since=$(git log -1 --format=%H --diff-filter=A -- commitlint.config.js)
+          from=$(git rev-parse "$since^")
+          git log --format='%h %s' "$from..HEAD"
+          npx --yes -p @commitlint/cli@21.3.0 -p @commitlint/config-conventional@21.3.0 \
+            commitlint --from "$from" --to HEAD --verbose
