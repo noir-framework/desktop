@@ -2,6 +2,50 @@
 
 ## Unreleased
 
+- **A slow machine's window no longer stays on the loading page.** PHP starts on its own thread while the main
+  thread builds the window. Once PHP was ready, the shell waited at most 3 s for the loading page to paint, then sent
+  the window to the app's first page. When the window itself did not exist yet, the window was sent nowhere and stayed
+  on "Starting…" for good. A GitHub Linux runner without a GPU built it more than 3 s after PHP was ready. The shell
+  now waits for the window first, for up to `DRAW_TIMEOUT`, after which the "did not draw" message ends the app
+  anyway. Error messages for the window take the same path. `php.log` notes the step ("window: to the app's first
+  page …", or why not), never the URL, which carries the start's token on Linux.
+- **Linux CI** (`.github/workflows/linux.yml`, Ubuntu 24.04, GitHub's standard runners). It builds `examples/hello`'s
+  `.deb` with `build-linux.sh` (the build images kept in GitHub's cache), installs it with apt as a user would, and
+  runs it on Xvfb with a window manager. The self-test runs in the real window over two starts, as on macOS. A
+  stand-in `xdg-open` shows that the web page reached the browser. Then `.github/scripts/linux-guard-tests.sh` checks
+  `guard.rs`: each way in is first shown to work on the runner with WebKitGTK or GTK on their own, then must fail
+  against the app. Run against master's build, the same script fails 13 of its 21 checks.
+- **Release builds keep DevTools closed.** `--remote-debugging-port` opened DevTools in an installed app, and anything
+  on the PC could then drive the signed-in window through that port. The switch reaches WebView2 from the environment
+  (`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`) or from its policies in the registry. A release build now has three layers
+  (`noirapi-shell`'s `guard.rs`):
+  - It removes every `WEBVIEW2_*` variable from its process before the web view starts, and on Linux WebKitGTK's
+    `WEBKIT_INSPECTOR_*` and GTK's `GTK_DEBUG`. `php.log` names the ones it removed ("webview: a release build
+    ignores …").
+  - It refuses to start, with a message naming the key, when a WebView2 policy under
+    `Software\Policies\Microsoft\Edge\WebView2` (HKLM or HKCU) sets `AdditionalBrowserArguments`,
+    `BrowserExecutableFolder` or `UserDataFolder` for its exe, its identifier or every app (`*`).
+  - It ends at once, noting "exit: a debugging port opened" in `php.log`, if a debugging port opens anyway: a TCP
+    port that WebView2's browser process (`msedgewebview2.exe`, a child of the app) listens on. Chromium's
+    `DevToolsActivePort` file was no signal, because WebView2 157 did not write it. A debug build only notes the port.
+  - Linux: GTK's inspector no longer opens with `Ctrl+Shift+D` or `Ctrl+Shift+I`. The user's own GTK setting
+    (`org.gtk.Settings.Debug enable-inspector-keybinding`) turned those keys on in the file picker, and the inspector
+    can switch the web view's developer extras back on. `WEBKIT_INSPECTOR_HTTP_SERVER` served the window to any
+    browser as an inspectable target, developer extras off or not. `docs/linux-notes.md` has the checks, before and
+    after, on Debian 12.
+  - Linux: the variables that load code into the app or WebKit's processes go too: `LD_PRELOAD`, `LD_AUDIT`,
+    `LD_LIBRARY_PATH`, `GTK_MODULES`, GTK's and GIO's module paths, gdk-pixbuf's and GStreamer's plugins, and
+    `WEBKIT_EXEC_PATH`. A preloaded library has already run in the app by `main()`, but no longer reaches the page's
+    process. A release build also ends when its memory holds code from outside the system's folders and its own
+    (`/proc/self/maps`, every second). That catches modules named in the user's GTK `settings.ini`, which GTK loads at
+    start whatever the environment says, and a preloaded library that does not hide.
+
+  Debug builds keep every switch, and `NOIRAPI_DEVTOOLS_PORT` still opens DevTools there. So a live DevTools check
+  of an app now needs a debug build of it. The Windows CI checks it in real windows. In the debug build, the app's own
+  port must be seen by the same watch. In the release build, the variable must leave the port closed with the app
+  running, and the policy must stop the start at its message box, before PHP. Whether the variable works at all
+  depends on the WebView2: the CI runner's 157 ignored it next to the app's own arguments, another PC's did not. The same CI's self-test
+  step no longer fails when it reads `selftest.log` while PHP holds its write lock.
 - **Release builds keep Tracy in production mode.** The shell sets `NOIRAPI_RELEASE=1` for PHP in release builds,
   before the app's own variables, so an app cannot switch it off. noirapi then keeps dev mode off whatever the app's
   config says. Every request in the window comes from `127.0.0.1`, so a `dev_ips` entry or `dev: true` left in a

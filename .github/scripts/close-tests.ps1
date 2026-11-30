@@ -112,7 +112,7 @@ function Start-App([bool] $wait = $true) {
     $app = Start-Process $Exe -PassThru
     if (-not $wait) { return $app }
     foreach ($i in 1..90) {
-        if ((Test-Path $selftest) -and (Select-String -Path $selftest -Pattern '^DONE 3' -Quiet)) { return $app }
+        if ((Test-Path $selftest) -and (Select-String -Path $selftest -Pattern '^DONE 3' -Quiet -ErrorAction SilentlyContinue)) { return $app }
         if ($app.HasExited) { throw "the app ended by itself (exit code $($app.ExitCode))" }
         Start-Sleep 1
     }

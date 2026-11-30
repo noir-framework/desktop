@@ -9,7 +9,8 @@
 #      page as a person picking them would (DOM.setFileInputFiles), uploaded by fetch, XHR and a plain form, each
 #      checked by SHA-256 in the page against PHP's of the saved upload; then the close tests
 #      (.github/scripts/close-tests.ps1): the window closed idle, busy, starting and with a document window open, and
-#      the process must end each time
+#      the process must end each time; then a release build of it must keep DevTools' port closed when
+#      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS or WebView2's registry policy asks for it (noirapi-shell's guard.rs)
 #
 # Not here: the NSIS installer and the integrity seal (build.sh builds those in Docker); the window runs unsealed.
 name: Windows
@@ -177,18 +178,19 @@ jobs:
           $env:NOIRAPI_DEVTOOLS_PORT = '9333'
           $app = Start-Process target/debug/hello.exe -PassThru
           $done = $false
+          # polls skip a read that meets PHP's write lock on the log (LOCK_EX): with Stop, that error ended the step
           foreach ($i in 1..120) {
-            if ((Test-Path $log) -and (Select-String -Path $log -Pattern '^DONE 1' -Quiet)) { $done = $true; break }
+            if ((Test-Path $log) -and (Select-String -Path $log -Pattern '^DONE 1' -Quiet -ErrorAction SilentlyContinue)) { $done = $true; break }
             if ($app.HasExited) { "FAIL phase 1: the app ended by itself (exit code $($app.ExitCode))" | Add-Content $log; break }
             Start-Sleep 1
           }
           if ($done) {
             node .github/scripts/cdp-picked-files.mjs 9333 $pdf $bytes -- $pdf
             foreach ($i in 1..30) {
-              if (Select-String -Path $log -Pattern 'a plain form' -Quiet) { break }
+              if (Select-String -Path $log -Pattern 'a plain form' -Quiet -ErrorAction SilentlyContinue) { break }
               Start-Sleep 1
             }
-            if (-not (Select-String -Path $log -Pattern 'a plain form' -Quiet)) {
+            if (-not (Select-String -Path $log -Pattern 'a plain form' -Quiet -ErrorAction SilentlyContinue)) {
               'FAIL upload of a file from disk: a plain form (no result)' | Add-Content $log
             }
           }
@@ -218,6 +220,93 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 30
         run: ./.github/scripts/close-tests.ps1 -Exe target/debug/hello.exe -Base "$env:LOCALAPPDATA\org.noirapi.hello" -Out smoke
+
+      # --remote-debugging-port opened DevTools in an installed app, through WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS or
+      # WebView2's policy in the registry (guard.rs). A release build removes the variable, refuses to start under the
+      # policy, and ends when a debugging port opens anyway: a port its WebView2 browser process listens on. The debug
+      # build first, where the same watch only notes the port: its own port (NOIRAPI_DEVTOOLS_PORT) must be seen. Whether the
+      # variable or the policy open the port in a debug build depends on the WebView2 (157 here ignored the variable
+      # next to the app's own arguments; another PC's did not), so those are only recorded.
+      - name: A release build keeps DevTools closed (environment, registry, port watch)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        run: |
+          cargo build --release -p hello --locked
+          Get-ChildItem target/release -Name | Select-String -Pattern '^(hello\.exe|noirapi\.dll|app\.phar|php)$'
+          $base = "$env:LOCALAPPDATA\org.noirapi.hello"
+          $phpLog = "$base\logs\php.log"
+          $port = 9334
+          $policy = 'HKCU:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          # starts $exe; $Starts: wait for its first page (else 20 s); returns what happened (Write-Host: not returned)
+          function Start-Hello([string] $exe, [switch] $EnvArgs, [switch] $OwnPort, [switch] $Starts) {
+            Get-Process hello, msedgewebview2 -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep 3
+            Remove-Item -Recurse -Force $base -ErrorAction SilentlyContinue
+            if ($EnvArgs) { $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$port" }
+            if ($OwnPort) { $env:NOIRAPI_DEVTOOLS_PORT = "$port" }
+            $app = Start-Process $exe -PassThru
+            Remove-Item Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS, Env:NOIRAPI_DEVTOOLS_PORT -ErrorAction SilentlyContinue
+            if ($Starts) {
+              foreach ($i in 1..90) {
+                if ((Test-Path $phpLog) -and (Select-String -Path $phpLog -Pattern ' GET / ' -Quiet -ErrorAction SilentlyContinue)) { break }
+                if ($app.HasExited) { break }
+                Start-Sleep 1
+              }
+            }
+            $listening = $false
+            foreach ($i in 1..20) {
+              if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) { $listening = $true; break }
+              Start-Sleep 1
+            }
+            $result = @{
+              Listening = $listening
+              Exited    = $app.HasExited
+              PhpLog    = Test-Path $phpLog
+              Title     = if ($app.HasExited) { '' } else { (Get-Process -Id $app.Id).MainWindowTitle }
+            }
+            Get-CimInstance Win32_Process -Filter "name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -notmatch '--type=' } |
+              ForEach-Object { Write-Host "  browser: $($_.CommandLine)" }
+            if ($result.PhpLog) { Get-Content $phpLog | ForEach-Object { Write-Host "  $_" } }
+            Write-Host "  $(($result.GetEnumerator() | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ' ')"
+            if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
+            return $result
+          }
+
+          '== debug build, its own port (NOIRAPI_DEVTOOLS_PORT): the port watch sees it'
+          $r = Start-Hello target/debug/hello.exe -OwnPort -Starts
+          if ($r.Exited -or -not $r.Listening) { throw "NOIRAPI_DEVTOOLS_PORT did not open port $port in a debug build" }
+          if (-not (Select-String -Path $phpLog -Pattern "webview: a debugging port listens: $port " -Quiet)) {
+            throw 'the port watch did not see the open port: a release build would not end'
+          }
+          '-- debug build, with the variable (for the record: does this WebView2 honour it?)'
+          $r = Start-Hello target/debug/hello.exe -EnvArgs -Starts
+          "   the variable opened the port in a debug build: $($r.Listening)"
+
+          '== release build, with the variable: removed, so no port, and the app runs on'
+          $r = Start-Hello target/release/hello.exe -EnvArgs -Starts
+          if ($r.Exited) { throw 'the release build ended by itself (a debugging port, or a crash)' }
+          if ($r.Listening) { throw "a release build opened DevTools on port $port" }
+          if (-not (Select-String -Path $phpLog -Pattern 'a release build ignores WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS' -Quiet)) {
+            throw 'php.log does not say the release build dropped the variable'
+          }
+
+          '== the same switch as a WebView2 policy (HKCU)'
+          New-Item -Path $policy -Force | Out-Null
+          New-ItemProperty -Path $policy -Name 'hello.exe' -Value "--remote-debugging-port=$port" -PropertyType String -Force | Out-Null
+          try {
+            '-- debug build (for the record: does this WebView2 honour the policy?)'
+            $r = Start-Hello target/debug/hello.exe -Starts
+            "   the policy opened the port in a debug build: $($r.Listening)"
+            '-- release build: refuses to start, with a message box, before PHP and WebView2'
+            $r = Start-Hello target/release/hello.exe
+            if ($r.Exited) { throw 'the release build ended without its message' }
+            if ($r.Listening) { throw "a release build opened DevTools on port $port under the policy" }
+            if ($r.PhpLog) { throw 'the release build started PHP under the policy' }
+            if ($r.Title -ne 'Noirapi Hello') { throw "no message box from the app (its window: '$($r.Title)')" }
+          } finally {
+            Remove-Item -Path (Split-Path $policy) -Recurse -Force -ErrorAction SilentlyContinue
+          }
+          'a release build kept DevTools closed: the variable removed, the policy refused'
 
       - name: Upload the run's log and screenshot
         if: always()

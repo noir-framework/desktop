@@ -132,12 +132,45 @@ capture. To test a package as a user gets it: a `debian:12` image with WebKitGTK
 `apt-get install ./<app>.deb` as root, then the app as a user with the WSL user's id (`runuser -u`), and
 `--network host` when the app signs in to a development server on WSL's `localhost`.
 
-Driving WebKitGTK there (it has no DevTools port like WebView2; `php.log` and screenshots show what happened):
+Driving WebKitGTK there (a release build has no inspector, see below; `php.log` and screenshots show what happened):
 
 - a click is lost unless the pointer moves onto the target and rests there ~0.4 s before `mousedown`/`mouseup`;
 - typing goes nowhere until the field is clicked;
 - the GTK file picker is a window of its own ("Select Files"): `ctrl+l`, the full path, `Return`. A real desktop (GNOME, KDE; Wayland on real hardware) is still needed for the file manager, the keyring,
 scaling and installing the package.
+
+## Inspectors in a release build
+
+Checked 2026-11-30 on Debian 12 (WebKitGTK 4.1, GTK 3) with a release build of `examples/hello`, before and after
+`noirapi-shell`'s `guard.rs`:
+
+| Way in | Before | Now |
+|---|---|---|
+| `WEBKIT_INSPECTOR_HTTP_SERVER=127.0.0.1:9223` | a "Remote inspector" page on that port, the window listed as an inspectable target, developer extras off or not | removed from the process: no port |
+| `WEBKIT_INSPECTOR_SERVER` | the same, for WebKit's own inspector protocol | removed |
+| `GTK_DEBUG=interactive` | GTK's inspector at start | removed |
+| `gsettings set org.gtk.Settings.Debug enable-inspector-keybinding true`, then `Ctrl+Shift+D` or `Ctrl+Shift+I` | GTK's inspector, from the file picker ("Select Files"); the main window's keys did not reach GTK | `GtkWindow`'s `enable-debugging` handler does nothing |
+
+GTK's inspector matters because it edits any object's properties: the web view's `enable-developer-extras` brings
+back WebKit's "Inspect Element". `php.log` names the variables a release build removed ("webview: a release build
+ignores …"). Debug builds keep all of them.
+
+Code loaded into the app can do anything the app can. Checked the same way, with a test library that marks each
+process it is loaded into:
+
+| Way in | Before | Now |
+|---|---|---|
+| `LD_PRELOAD` | the app, WebKit's web and network processes, `dbus-launch` | the app only: the loader runs it before `main()`, so the variable leaves only WebKit's processes. The library is found in the app's memory, and the app ends |
+| `GTK_MODULES` | the app and WebKit's web process | removed: nowhere |
+| `gtk-modules=/path/lib.so` in `~/.config/gtk-3.0/settings.ini` | the app | GTK loads it, the app finds it, and it ends ("exit: code from outside the system's folders: …") |
+
+The rest of the variables that load code (`guard::LOADS_CODE`: GTK's and GIO's module paths, gdk-pixbuf's and
+GStreamer's plugins, `WEBKIT_EXEC_PATH`, `LD_AUDIT`, `LD_LIBRARY_PATH`) are removed too. The app's own libraries are
+found by rpath, so `LD_LIBRARY_PATH` is not needed. The app looks at its memory map (`/proc/self/maps`) every second:
+executable code from outside `/usr`, `/lib*`, `/opt` and the app's own folders ends a release build (a debug build
+only notes it). A library preloaded before `main()` that hides itself from `/proc/self/maps` is not caught, and
+neither is root (`/etc/ld.so.preload`). An AppImage build, run from `/tmp/.mount_*`, counts that folder as its own
+through its exe's folder; check it there when it comes.
 
 ## Which distros a build runs on, and how to test them
 
@@ -163,6 +196,15 @@ is the next base, for Ubuntu 22.04 and Mint 21 too. Testing without
 those systems: a Docker matrix under WSLg (one official image per distro: install the package with its own tool, start
 the app, run a self-test, screenshots) for every build, and a real desktop (Hyper-V Quick Create Ubuntu, or VirtualBox
 with Ubuntu/Fedora ISOs) once before a release, for the file manager, keyring, Wayland and scaling.
+
+## The Linux CI
+
+`.github/workflows/linux.yml` builds `examples/hello`'s `.deb` on GitHub's Ubuntu 24.04 runner, installs it with apt
+and runs it on Xvfb with openbox: the self-test over two starts, then `.github/scripts/linux-guard-tests.sh`. Keys
+sent with `xdotool` reach a GTK window reliably there; under WSLg they reached it only now and then, so run the guard
+tests locally in a container with its own Xvfb and openbox, not on WSLg's display. A GTK file picker that has saved its
+layout once can take Ctrl+Shift+D itself, so the keys' control is a plain GTK window (`gtk-probe.py plain`), and the
+check on the app's picker presses Escape after it: the picker closing shows the keys arrived.
 
 ## Still to do for a Linux release
 

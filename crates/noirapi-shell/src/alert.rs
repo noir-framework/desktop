@@ -6,6 +6,8 @@
 //! - [`no_window`]: WebView2 is there but the window could not be built with it (a damaged runtime, a policy, a profile
 //!   folder it cannot write to), or Tauri itself could not start.
 //! - [`not_drawn`]: the window was built but its first page never loaded or painted ([`crate::DRAW_TIMEOUT`]).
+//! - [`policy`]: a release build will not start under WebView2 policies that change how its window runs
+//!   ([`crate::guard`]).
 
 use std::fmt::Write as _;
 
@@ -75,6 +77,17 @@ pub fn not_drawn_text(app: &str) -> String {
     )
 }
 
+/// The text of [`policy`]: `found` are the registry values, one per line.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[must_use]
+pub fn policy_text(app: &str, found: &[String]) -> String {
+    format!(
+        "{app} will not start: a Microsoft Edge WebView2 policy on this PC changes how {app}'s window runs.\n\n{}\n\n\
+         Ask the administrator of this PC to remove it, then start {app} again.",
+        found.join("\n")
+    )
+}
+
 /// WebView2 is missing: says so, and OK opens Microsoft's setup in the PC's browser.
 pub fn no_webview(app: &str, detail: &str) {
     if show(app, &no_webview_text(app, detail), Buttons::OkCancel) {
@@ -87,6 +100,12 @@ pub fn no_webview(app: &str, detail: &str) {
 /// The window could not be built.
 pub fn no_window(app: &str, error: &str) {
     show(app, &no_window_text(app, error), Buttons::Ok);
+}
+
+/// WebView2's policies would change the window (a debugging port, another browser or profile folder).
+#[cfg(windows)]
+pub fn policy(app: &str, found: &[String]) {
+    show(app, &policy_text(app, found), Buttons::Ok);
 }
 
 /// The window never drew its first page.
@@ -156,6 +175,12 @@ mod tests {
         assert!(failed.contains(WEBVIEW2_SETUP));
 
         assert!(not_drawn_text("My App").ends_with("My App will now close."));
+
+        let policy =
+            policy_text("My App", &["HKEY_CURRENT_USER\\…\\AdditionalBrowserArguments: myapp.exe = --x".to_string()]);
+        assert!(policy.starts_with("My App will not start: a Microsoft Edge WebView2 policy"));
+        assert!(policy.contains("\n\nHKEY_CURRENT_USER\\…\\AdditionalBrowserArguments: myapp.exe = --x\n\n"));
+        assert!(policy.ends_with("then start My App again."));
     }
 
     #[test]

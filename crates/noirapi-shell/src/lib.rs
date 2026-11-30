@@ -72,6 +72,9 @@
 //!   windows) kept the process running after the main window had gone.
 
 mod alert;
+// the registry check and the port watch run on Windows only (WebView2), GTK's on Linux; the tests run everywhere
+#[cfg_attr(not(windows), allow(dead_code))]
+mod guard;
 #[cfg(not(windows))]
 mod loopback;
 pub mod webview;
@@ -383,15 +386,31 @@ static REMOTE: OnceLock<Option<RemotePages>> = OnceLock::new();
 /// The windows' title ([`ShellConfig::title`], else `productName`), for document windows too.
 static TITLE: OnceLock<String> = OnceLock::new();
 
+/// The variables a release build removed ([`guard::drop_env`]), for `php.log` once it is open.
+static DROPPED: OnceLock<Vec<String>> = OnceLock::new();
+
 /// [`ShellConfig::title`] when the app set one, else `productName`.
 fn window_title(config: &ShellConfig, product_name: &str) -> String {
     config.title.clone().filter(|title| !title.trim().is_empty()).unwrap_or_else(|| product_name.to_string())
 }
 
 /// Starts the app: PHP, the window, and PHP's end with the shell. Returns when the app exits; ends the process with a
-/// message box instead when WebView2 cannot show the window ([`alert`]).
+/// message box instead when WebView2 cannot show the window ([`alert`]). Call it first thing in `main()`, before
+/// starting a thread: a release build removes WebView2's own variables from the environment here.
 pub fn run(config: ShellConfig, context: tauri::Context<Wry>) {
+    // first: WebView2 reads them when it starts, and the version check below already loads it
+    let _ = DROPPED.set(guard::drop_env());
     let name = context.package_info().name.clone();
+    // WebView2's policies in the registry pass it switches the process cannot take away (guard)
+    #[cfg(windows)]
+    if !cfg!(debug_assertions) {
+        let exe =
+            std::env::current_exe().ok().and_then(|exe| exe.file_name().map(|n| n.to_string_lossy().into_owned()));
+        let refusing = guard::refusing(&guard::policies(), &exe.unwrap_or_default(), &context.config().identifier);
+        if !refusing.is_empty() {
+            alert_and_end(|| alert::policy(&name, &refusing));
+        }
+    }
     // before anything starts: without a WebView2 that reports a version, no window can be built (Tauri's own message
     // for that comes later, without the app's name, and its error would end the app without a word)
     match tauri::webview_version() {
@@ -420,6 +439,11 @@ pub fn run(config: ShellConfig, context: tauri::Context<Wry>) {
             let data = app.path().app_local_data_dir().ok().map(|base| DataDir::new(&base).data());
             let theme = data.as_deref().and_then(webview::ui_theme);
             let title = TITLE.get().cloned().unwrap_or_else(|| app.package_info().name.clone());
+            // GTK's inspector would open in any window, the file picker's too (guard)
+            #[cfg(target_os = "linux")]
+            if !cfg!(debug_assertions) {
+                guard::block_gtk_inspector();
+            }
             let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title(title)
                 .inner_size(window.width, window.height)
@@ -822,21 +846,72 @@ fn cloak(_window: &WebviewWindow<Wry>, _on: bool) -> bool {
 /// first thing seen, however quick PHP was), or shows why it could not start.
 fn open_when_ready(handle: &AppHandle, config: &ShellConfig) {
     let result = start_php(handle, config);
+    // php.log is open now and GTK up: code GTK loaded from outside the system's and the app's folders (the user's
+    // settings.ini modules) ends a release build (guard); a debug build notes it
+    #[cfg(target_os = "linux")]
+    {
+        let mut own: Vec<String> = Vec::new();
+        let exe_dir = std::env::current_exe().ok().and_then(|exe| exe.parent().map(std::path::Path::to_path_buf));
+        for dir in [exe_dir, handle.path().resource_dir().ok()].into_iter().flatten() {
+            own.push(format!("{}/", dir.display().to_string().trim_end_matches('/')));
+        }
+        guard::watch_code(own, |files| {
+            let files = files.join(", ");
+            if cfg!(debug_assertions) {
+                noirapi_shell_php::embed::note(&format!("guard: code from outside the system's folders: {files}"));
+            } else {
+                noirapi_shell_php::embed::note(&format!("exit: code from outside the system's folders: {files}"));
+                end_now(1);
+            }
+        });
+    }
+    // php.log is open now, and WebView2's browser still starting: whatever opened it, a debugging port ends a release
+    // build (guard); a debug build notes it (NOIRAPI_DEVTOOLS_PORT)
+    #[cfg(windows)]
+    guard::watch_port(|port| {
+        if cfg!(debug_assertions) {
+            noirapi_shell_php::embed::note(&format!(
+                "webview: a debugging port listens: {} (process {})",
+                port.port, port.pid
+            ));
+        } else {
+            noirapi_shell_php::embed::note(&format!(
+                "exit: a debugging port opened: {} (process {})",
+                port.port, port.pid
+            ));
+            end_now(1);
+        }
+    });
 
-    // the window is built right after this thread starts and goes on screen when the loading page has painted; wait
-    // for that if PHP was quicker (at most REVEAL_TIMEOUT: the window is on screen by then anyway)
+    // the window is built on the main thread while PHP starts here, and goes on screen when the loading page has
+    // painted. First the window itself: on a slow machine it comes after PHP (a GitHub Linux runner without a GPU
+    // built it more than 3 s later, and the window, sent nowhere, stayed on the loading page). At most DRAW_TIMEOUT:
+    // watch_first_page ends the app by then. Then its paint, if PHP was quicker (at most REVEAL_TIMEOUT: the window
+    // is on screen by then anyway)
+    let waiting = Instant::now();
+    while handle.get_webview_window("main").is_none() && waiting.elapsed() < DRAW_TIMEOUT {
+        thread::sleep(Duration::from_millis(10));
+    }
     let waiting = Instant::now();
     while !MAIN_ON_SCREEN.load(Ordering::SeqCst) && waiting.elapsed() < REVEAL_TIMEOUT {
         thread::sleep(Duration::from_millis(10));
     }
 
+    // in php.log: a window that stays on the loading page shows here whether the shell sent it on (never the URL:
+    // on Linux it carries the start's token)
+    let painted = if MAIN_ON_SCREEN.load(Ordering::SeqCst) { "painted" } else { "not painted yet" };
     match result {
         Ok(url) => match (handle.get_webview_window("main"), url.parse()) {
             (Some(window), Ok(url)) => {
-                let _ = window.navigate(url);
+                noirapi_shell_php::embed::note(&format!(
+                    "window: to the app's first page (the loading page {painted})"
+                ));
+                if let Err(e) = window.navigate(url) {
+                    noirapi_shell_php::embed::note(&format!("window: the first page did not open: {e}"));
+                }
             }
             (_, Err(e)) => show_error(handle, &format!("bad URL {url}: {e}"), ""),
-            (None, _) => {}
+            (None, _) => noirapi_shell_php::embed::note("window: no main window to open the first page in"),
         },
         Err(e) => show_error(handle, &e.message, &e.log.display().to_string()),
     }
@@ -894,6 +969,9 @@ fn start_php(handle: &AppHandle, config: &ShellConfig) -> Result<String, StartEr
 
     let php = Php::start(&options)?;
     noirapi_shell_php::embed::note(&checked);
+    if let Some(dropped) = DROPPED.get().filter(|dropped| !dropped.is_empty()) {
+        noirapi_shell_php::embed::note(&format!("webview: a release build ignores {}", dropped.join(", ")));
+    }
     let paths: Vec<&str> = config.warm_up.iter().map(String::as_str).collect();
     php.warm_up(&paths);
 

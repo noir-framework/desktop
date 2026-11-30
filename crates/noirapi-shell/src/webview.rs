@@ -62,8 +62,8 @@ pub const BROWSER_ARGS: &str =
 
 /// [`BROWSER_ARGS`], plus the browser's debugging port on `127.0.0.1:<port>` when `NOIRAPI_DEVTOOLS_PORT` says so, **in debug builds
 /// only**: a shipped app never opens it (anything on the PC could drive the signed-in window through it). For tests
-/// that drive the window, e.g. putting files from disk in a file input (the Windows CI). WebView2 157 ignored
-/// `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` once the app passed arguments of its own.
+/// that drive the window, e.g. putting files from disk in a file input (the Windows CI). A release build also drops
+/// WebView2's own switches for that ([`crate::guard`]).
 #[must_use]
 pub fn browser_args() -> String {
     devtools_args(cfg!(debug_assertions), std::env::var("NOIRAPI_DEVTOOLS_PORT").ok().as_deref())
