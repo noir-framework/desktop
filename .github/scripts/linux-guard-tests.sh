@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The Linux CI's checks of noirapi-shell's guard.rs: a release build keeps inspectors shut and code from outside the
-# system's folders out. Each way in is first shown to work on this runner (a control: WebKitGTK itself, or zenity, a
-# plain GTK program), then tried on the installed app (/usr/bin/hello, examples/hello's .deb):
+# system's folders out. Each way in is first shown to work on this runner (a control: gtk-probe.py, a WebKitGTK or a
+# plain GTK 3 window; not zenity, which is GTK 4 on Ubuntu 24.04), then tried on the installed app (/usr/bin/hello):
 #
 #   1. WEBKIT_INSPECTOR_HTTP_SERVER, WEBKIT_INSPECTOR_SERVER, GTK_DEBUG=interactive: removed, so no inspector port and
 #      no GTK inspector window; php.log names them
@@ -58,11 +58,11 @@ else
     fail "control: WEBKIT_INSPECTOR_HTTP_SERVER opened no port in WebKitGTK here: the app's check proves nothing"
 fi
 stop "$probe"
-GTK_DEBUG=interactive zenity --info --text=control > /dev/null 2>&1 &
+GTK_DEBUG=interactive /usr/bin/python3 "$HERE/gtk-probe.py" plain > /dev/null 2>&1 &
 z=$!
 sleep 4
-if [ "$(windows_of $z)" -ge 2 ]; then pass "control: GTK_DEBUG=interactive opens GTK's inspector (zenity)"
-else fail "control: GTK_DEBUG=interactive opened no inspector in zenity ($(windows_of $z) windows)"; fi
+if [ "$(windows_of $z)" -ge 2 ]; then pass "control: GTK_DEBUG=interactive opens GTK's inspector (a plain GTK window)"
+else fail "control: GTK_DEBUG=interactive opened no inspector in a plain GTK window ($(windows_of $z) windows)"; fi
 stop "$z"
 
 start_app WEBKIT_INSPECTOR_HTTP_SERVER=127.0.0.1:9223 WEBKIT_INSPECTOR_SERVER=127.0.0.1:9224 GTK_DEBUG=interactive
@@ -141,11 +141,11 @@ stop "$APP"
 
 echo "== 4. GTK_MODULES"
 rm -rf /tmp/marker
-GTK_MODULES="$MARKER_LIB" zenity --info --text=control > /dev/null 2>&1 &
+GTK_MODULES="$MARKER_LIB" /usr/bin/python3 "$HERE/gtk-probe.py" plain > /dev/null 2>&1 &
 z=$!
 sleep 3
-case "$(markers)" in *zenity*) pass "control: GTK_MODULES loads the library into zenity" ;;
-    *) fail "control: GTK_MODULES loaded nothing into zenity: the check proves nothing" ;; esac
+case "$(markers)" in *python3*) pass "control: GTK_MODULES loads the library into a plain GTK window" ;;
+    *) fail "control: GTK_MODULES loaded nothing into a plain GTK window: the check proves nothing" ;; esac
 stop "$z"
 start_app GTK_MODULES="$MARKER_LIB"
 [ -z "$(markers)" ] && pass "GTK_MODULES loaded nothing" || fail "GTK_MODULES loaded the library into $(markers)"
@@ -157,11 +157,11 @@ echo "== 5. gtk-modules in the user's settings.ini"
 mkdir -p "$(dirname "$SETTINGS")"
 printf '[Settings]\ngtk-modules=%s\n' "$MARKER_LIB" > "$SETTINGS"
 rm -rf /tmp/marker
-zenity --info --text=control > /dev/null 2>&1 &
+/usr/bin/python3 "$HERE/gtk-probe.py" plain > /dev/null 2>&1 &
 z=$!
 sleep 3
-case "$(markers)" in *zenity*) pass "control: settings.ini's gtk-modules loads the library into zenity" ;;
-    *) fail "control: settings.ini loaded nothing into zenity: the check proves nothing" ;; esac
+case "$(markers)" in *python3*) pass "control: settings.ini's gtk-modules loads the library into a plain GTK window" ;;
+    *) fail "control: settings.ini loaded nothing into a plain GTK window: the check proves nothing" ;; esac
 stop "$z"
 start_app
 alive "$APP" && fail "the app runs on with the settings.ini module in it" || pass "the app ended"
