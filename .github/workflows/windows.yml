@@ -9,7 +9,8 @@
 #      page as a person picking them would (DOM.setFileInputFiles), uploaded by fetch, XHR and a plain form, each
 #      checked by SHA-256 in the page against PHP's of the saved upload; then the close tests
 #      (.github/scripts/close-tests.ps1): the window closed idle, busy, starting and with a document window open, and
-#      the process must end each time
+#      the process must end each time; then a release build of it, started with
+#      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port, must keep that port closed
 #
 # Not here: the NSIS installer and the integrity seal (build.sh builds those in Docker); the window runs unsealed.
 name: Windows
@@ -177,18 +178,19 @@ jobs:
           $env:NOIRAPI_DEVTOOLS_PORT = '9333'
           $app = Start-Process target/debug/hello.exe -PassThru
           $done = $false
+          # polls skip a read that meets PHP's write lock on the log (LOCK_EX): with Stop, that error ended the step
           foreach ($i in 1..120) {
-            if ((Test-Path $log) -and (Select-String -Path $log -Pattern '^DONE 1' -Quiet)) { $done = $true; break }
+            if ((Test-Path $log) -and (Select-String -Path $log -Pattern '^DONE 1' -Quiet -ErrorAction SilentlyContinue)) { $done = $true; break }
             if ($app.HasExited) { "FAIL phase 1: the app ended by itself (exit code $($app.ExitCode))" | Add-Content $log; break }
             Start-Sleep 1
           }
           if ($done) {
             node .github/scripts/cdp-picked-files.mjs 9333 $pdf $bytes -- $pdf
             foreach ($i in 1..30) {
-              if (Select-String -Path $log -Pattern 'a plain form' -Quiet) { break }
+              if (Select-String -Path $log -Pattern 'a plain form' -Quiet -ErrorAction SilentlyContinue) { break }
               Start-Sleep 1
             }
-            if (-not (Select-String -Path $log -Pattern 'a plain form' -Quiet)) {
+            if (-not (Select-String -Path $log -Pattern 'a plain form' -Quiet -ErrorAction SilentlyContinue)) {
               'FAIL upload of a file from disk: a plain form (no result)' | Add-Content $log
             }
           }
@@ -218,6 +220,55 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 30
         run: ./.github/scripts/close-tests.ps1 -Exe target/debug/hello.exe -Base "$env:LOCALAPPDATA\org.noirapi.hello" -Out smoke
+
+      # WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS with --remote-debugging-port once opened DevTools in an installed app: a
+      # release build removes WebView2's variables before it starts (webview::webview2_overrides). The debug build
+      # first, which keeps them: the variable must open the port on this runner's WebView2, or the check proves nothing.
+      - name: A release build keeps DevTools closed (WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        run: |
+          cargo build --release -p hello --locked
+          Get-ChildItem target/release -Name | Select-String -Pattern '^(hello\.exe|noirapi\.dll|app\.phar|php)$'
+          $base = "$env:LOCALAPPDATA\org.noirapi.hello"
+          $port = 9334
+          function Start-WithArgs([string] $exe) {
+            Get-Process hello, msedgewebview2 -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep 3
+            Remove-Item -Recurse -Force $base -ErrorAction SilentlyContinue
+            $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$port"
+            $app = Start-Process $exe -PassThru
+            Remove-Item Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
+            # the main page served: WebView2 is up
+            foreach ($i in 1..90) {
+              if ((Test-Path "$base\logs\php.log") -and
+                  (Select-String -Path "$base\logs\php.log" -Pattern ' GET / ' -Quiet -ErrorAction SilentlyContinue)) { break }
+              if ($app.HasExited) { break }
+              Start-Sleep 1
+            }
+            $listening = $false
+            foreach ($i in 1..20) {
+              if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) { $listening = $true; break }
+              Start-Sleep 1
+            }
+            Get-CimInstance Win32_Process -Filter "name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -notmatch '--type=' } |
+              ForEach-Object { Write-Host "  browser: $($_.CommandLine)" }
+            if (Test-Path "$base\logs\php.log") { Get-Content "$base\logs\php.log" | ForEach-Object { Write-Host "  $_" } }
+            if ($app.HasExited) { throw "$exe ended by itself (exit code $($app.ExitCode))" }
+            Stop-Process -Id $app.Id -Force
+            # only this is the function's output (Write-Host above): PowerShell returns every value a function leaves
+            return $listening
+          }
+          '== debug build'
+          if (-not (Start-WithArgs target/debug/hello.exe)) {
+            throw "the variable did not open port $port in a debug build: this WebView2 ignores it, so the release check proves nothing"
+          }
+          '== release build'
+          if (Start-WithArgs target/release/hello.exe) { throw "a release build opened DevTools on port $port" }
+          if (-not (Select-String -Path "$base\logs\php.log" -Pattern 'a release build ignores WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS' -Quiet)) {
+            throw 'php.log does not say the release build dropped the variable'
+          }
+          "port $port stayed closed in the release build"
 
       - name: Upload the run's log and screenshot
         if: always()

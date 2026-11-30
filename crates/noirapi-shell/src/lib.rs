@@ -383,14 +383,34 @@ static REMOTE: OnceLock<Option<RemotePages>> = OnceLock::new();
 /// The windows' title ([`ShellConfig::title`], else `productName`), for document windows too.
 static TITLE: OnceLock<String> = OnceLock::new();
 
+/// The `WEBVIEW2_*` variables a release build removed ([`drop_webview2_overrides`]), for `php.log` once it is open.
+static DROPPED: OnceLock<Vec<String>> = OnceLock::new();
+
+/// A release build removes WebView2's own variables from the process before WebView2 starts
+/// ([`webview::webview2_overrides`]: the debugging port through `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`); returns
+/// their names.
+#[allow(unsafe_code)]
+fn drop_webview2_overrides() -> Vec<String> {
+    let names = webview::webview2_overrides(cfg!(debug_assertions), std::env::vars_os().map(|(name, _)| name));
+    for name in &names {
+        // SAFETY: the first thing run() does, before the shell or Tauri starts a thread, so nothing reads the
+        // environment meanwhile. An app's main() calls run() at once (examples/hello).
+        unsafe { std::env::remove_var(name) };
+    }
+    names.iter().map(|name| name.to_string_lossy().into_owned()).collect()
+}
+
 /// [`ShellConfig::title`] when the app set one, else `productName`.
 fn window_title(config: &ShellConfig, product_name: &str) -> String {
     config.title.clone().filter(|title| !title.trim().is_empty()).unwrap_or_else(|| product_name.to_string())
 }
 
 /// Starts the app: PHP, the window, and PHP's end with the shell. Returns when the app exits; ends the process with a
-/// message box instead when WebView2 cannot show the window ([`alert`]).
+/// message box instead when WebView2 cannot show the window ([`alert`]). Call it first thing in `main()`, before
+/// starting a thread: a release build removes WebView2's own variables from the environment here.
 pub fn run(config: ShellConfig, context: tauri::Context<Wry>) {
+    // first: WebView2 reads them when it starts, and the version check below already loads it
+    let _ = DROPPED.set(drop_webview2_overrides());
     let name = context.package_info().name.clone();
     // before anything starts: without a WebView2 that reports a version, no window can be built (Tauri's own message
     // for that comes later, without the app's name, and its error would end the app without a word)
@@ -894,6 +914,9 @@ fn start_php(handle: &AppHandle, config: &ShellConfig) -> Result<String, StartEr
 
     let php = Php::start(&options)?;
     noirapi_shell_php::embed::note(&checked);
+    if let Some(dropped) = DROPPED.get().filter(|dropped| !dropped.is_empty()) {
+        noirapi_shell_php::embed::note(&format!("webview: a release build ignores {}", dropped.join(", ")));
+    }
     let paths: Vec<&str> = config.warm_up.iter().map(String::as_str).collect();
     php.warm_up(&paths);
 

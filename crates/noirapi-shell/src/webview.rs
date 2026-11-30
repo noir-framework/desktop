@@ -14,6 +14,7 @@
 //! - CHANGES 2026-11-28: [`NO_PREFETCH_SCRIPT`]: a page's speculation rules are taken out; their prefetch went to the
 //!   network, around the scheme, and a server on this PC (nginx) answered the app's `/` in the window.
 
+use std::ffi::OsString;
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -62,8 +63,8 @@ pub const BROWSER_ARGS: &str =
 
 /// [`BROWSER_ARGS`], plus the browser's debugging port on `127.0.0.1:<port>` when `NOIRAPI_DEVTOOLS_PORT` says so, **in debug builds
 /// only**: a shipped app never opens it (anything on the PC could drive the signed-in window through it). For tests
-/// that drive the window, e.g. putting files from disk in a file input (the Windows CI). WebView2 157 ignored
-/// `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` once the app passed arguments of its own.
+/// that drive the window, e.g. putting files from disk in a file input (the Windows CI). A release build also drops
+/// WebView2's own switches for that ([`webview2_overrides`]).
 #[must_use]
 pub fn browser_args() -> String {
     devtools_args(cfg!(debug_assertions), std::env::var("NOIRAPI_DEVTOOLS_PORT").ok().as_deref())
@@ -74,6 +75,24 @@ fn devtools_args(debug: bool, port: Option<&str>) -> String {
         Some(port) if debug && port > 0 => format!("{BROWSER_ARGS} --remote-debugging-port={port}"),
         _ => BROWSER_ARGS.to_string(),
     }
+}
+
+/// The variables of WebView2's own (`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`, `WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER`,
+/// `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`, …) among `names`, which a release build removes before WebView2 starts: each
+/// is a developer's switch, and `--remote-debugging-port` in the first one opened the debugging port in an installed
+/// app, for anything on the PC to drive the signed-in window with. The arguments replace the shell's, too
+/// ([`BROWSER_ARGS`]). A debug build keeps them. Not covered: WebView2's policies in the registry
+/// (`Software\Policies\Microsoft\Edge\WebView2`), which take an administrator to write.
+#[must_use]
+pub fn webview2_overrides(debug: bool, names: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
+    if debug {
+        return Vec::new();
+    }
+    // Windows' variable names ignore case
+    names
+        .into_iter()
+        .filter(|name| name.to_str().is_some_and(|name| name.to_ascii_uppercase().starts_with("WEBVIEW2_")))
+        .collect()
 }
 
 /// The path the loading page requests on the app's scheme once it has painted (two animation frames): the shell
@@ -504,6 +523,25 @@ pub const UPLOAD_SCRIPT: &str = r"(() => {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_builds_drop_webview2s_own_variables_and_debug_builds_keep_them() {
+        let names = || {
+            [
+                "PATH",
+                "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+                "webview2_pipe_for_script_debugger",
+                "NOIRAPI_DEVTOOLS_PORT",
+                "MY_WEBVIEW2_X",
+            ]
+            .map(OsString::from)
+        };
+        assert_eq!(
+            webview2_overrides(false, names()),
+            ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "webview2_pipe_for_script_debugger"].map(OsString::from)
+        );
+        assert!(webview2_overrides(true, names()).is_empty(), "a debug build keeps them");
+    }
 
     #[test]
     fn devtools_open_only_in_debug_builds_and_only_when_asked() {

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Release builds ignore WebView2's developer variables.** `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` with
+  `--remote-debugging-port` opened DevTools in an installed app, and anything on the PC could then drive the
+  signed-in window through that port. A release build now removes every `WEBVIEW2_*` variable from its process before
+  WebView2 starts, and `php.log` names the ones it removed ("webview: a release build ignores …"). Debug builds keep
+  them, and `NOIRAPI_DEVTOOLS_PORT` still opens DevTools there. So a live DevTools check of an app now needs a debug
+  build of it. Not covered: WebView2's policies in the registry, which take an administrator to write. The Windows CI
+  starts the debug and the release build with the variable: the port must open in the first and stay closed in the
+  second. The same CI's self-test step no longer fails when it reads `selftest.log` while PHP holds its write lock.
 - **Release builds keep Tracy in production mode.** The shell sets `NOIRAPI_RELEASE=1` for PHP in release builds,
   before the app's own variables, so an app cannot switch it off. noirapi then keeps dev mode off whatever the app's
   config says. Every request in the window comes from `127.0.0.1`, so a `dev_ips` entry or `dev: true` left in a
