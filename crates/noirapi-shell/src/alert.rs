@@ -259,6 +259,8 @@ pub fn run_if_asked() -> Option<i32> {
     let dialog =
         gtk::MessageDialog::new(None::<&gtk::Window>, gtk::DialogFlags::MODAL, gtk::MessageType::Error, buttons, &text);
     dialog.set_title(&title);
+    // Return is OK, as in Windows' message box (GTK has no default of its own: Return pressed the focused Cancel)
+    dialog.set_default_response(gtk::ResponseType::Ok);
     dialog.set_keep_above(true);
     dialog.set_position(gtk::WindowPosition::Center);
     // the commands it names (sudo apt …) can be copied
