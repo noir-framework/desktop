@@ -24,10 +24,10 @@ TAURI_IMAGE=noirapi-desktop-tauri:2.12.6-embed
 OUTDATED=${1:-}
 
 if ! docker image inspect "$TAURI_IMAGE" > /dev/null 2>&1; then
-    docker build "${BUILD_LIMITS[@]}" -t "$TAURI_IMAGE" -f "$SHELL_REPO/build/docker/tauri.Dockerfile" "$SHELL_REPO/build/docker"
+    capped_build -t "$TAURI_IMAGE" -f "$SHELL_REPO/build/docker/tauri.Dockerfile" "$SHELL_REPO/build/docker"
 fi
 
-docker run --rm "${LIMITS[@]}" \
+capped_run gate \
     -e OUTDATED="$OUTDATED" \
     -e TAURI_CONFIG='{"bundle":{"resources":null}}' \
     -v "$SHELL_REPO:/src:ro" \

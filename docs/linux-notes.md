@@ -118,10 +118,15 @@ Not tested: other distros, a real desktop session.
 
 ## Running a Linux build in WSL2
 
-The window shows on the Windows desktop through WSLg. From the build image, as the WSL user:
+The window shows on the Windows desktop through WSLg. From the build image, as the WSL user, with the shared PC's
+limits and a `test-` name (CONTRIBUTING.md, "Heavy runs"; `source build/scripts/limits.sh` and `capped_run <suite>`
+do the same):
 
 ```sh
-docker run --rm --user "$(id -u):$(id -g)" \
+docker run --rm --name "test-noirapi-desktop-linux-run-$(date +%H%M)" \
+    --cpus=4 --cpuset-cpus=0-3 --memory=4g --memory-swap=4g \
+    --device-read-bps /dev/sdd:100mb --device-write-bps /dev/sdd:100mb \
+    --user "$(id -u):$(id -g)" \
     -v <out>:"/usr/lib/<productName>":ro -v <home>:/home/app -e HOME=/home/app \
     -v /tmp/.X11-unix:/tmp/.X11-unix -v /mnt/wslg:/mnt/wslg -e DISPLAY=:0 -e WAYLAND_DISPLAY=wayland-0 \
     -e XDG_RUNTIME_DIR=/mnt/wslg/runtime-dir noirapi-desktop-tauri:2.12.6-embed "/usr/lib/<productName>/<bin>"

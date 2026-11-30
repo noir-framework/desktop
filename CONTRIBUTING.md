@@ -29,3 +29,21 @@ them opens the first page.
   began.
 
 Older history is not rewritten.
+
+## Heavy runs
+
+This PC is shared by every project's sessions, and on 2026-11-30 test runs started on the host made WSL2 unusable.
+So everything heavy (the gate, builds, test suites, image builds) runs in a Docker container, never on the host,
+within these limits:
+
+- named `test-<project>-<suite>-<HHMM>`, with `--rm`;
+- `--cpus=4 --cpuset-cpus=0-3 --memory=4g --memory-swap=4g`, and disk I/O of at most 100 MB/s
+  (`--device-read-bps /dev/sdd:100mb --device-write-bps /dev/sdd:100mb`; `/dev/sdd` is WSL2's root disk,
+  `findmnt -n -o SOURCE /`). Tools inside use at most 4 workers;
+- at most 2 at once: before starting, `docker ps --filter name=^test-`, and wait while 2 run.
+
+`build/scripts/limits.sh` does all of this for `gate.sh`, `build.sh` and `build-linux.sh` (`capped_run`,
+`capped_build`): use it for any new script. A run that needs more (the machine short of memory in `free`, a busy
+`uptime`, or a build that does not fit in 4 GB) needs the user's explicit permission first, with how much and why,
+not a higher number in `limits.sh`. Stop what a run started (containers, servers) when it ends. GitHub's runners are
+not shared, so the CI workflows run without these caps.
