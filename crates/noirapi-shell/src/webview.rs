@@ -284,6 +284,48 @@ pub fn open_outside(url: &Url) {
     let _ = std::process::Command::new("xdg-open").arg(url.as_str()).spawn();
 }
 
+/// Where WebKitGTK 4.1 keeps the processes it starts for a window, by distribution: Debian and Ubuntu (x64, arm64),
+/// Fedora and openSUSE, Arch. The first that exists is the system's.
+pub const WEBKIT_HELPER_DIRS: [&str; 4] = [
+    "/usr/lib/x86_64-linux-gnu/webkit2gtk-4.1",
+    "/usr/lib/aarch64-linux-gnu/webkit2gtk-4.1",
+    "/usr/libexec/webkit2gtk-4.1",
+    "/usr/lib/webkit2gtk-4.1",
+];
+
+/// The processes WebKitGTK starts for every window: without either it ends the app at once (`g_error`, a trap), so
+/// the shell looks first ([`webkit_helpers_problem`]).
+pub const WEBKIT_HELPERS: [&str; 2] = ["WebKitWebProcess", "WebKitNetworkProcess"];
+
+/// Why WebKitGTK could not start its processes, for the message ([`crate::alert::no_webview`]); `None` when they are
+/// there and can run, or when none of [`WEBKIT_HELPER_DIRS`] exists (an unknown layout: the web view's own error then).
+/// `executable` is `None` for a missing file.
+pub fn webkit_helpers_problem(
+    dirs: &[&str],
+    is_dir: impl Fn(&Path) -> bool,
+    executable: impl Fn(&Path) -> Option<bool>,
+) -> Option<String> {
+    let dir = dirs.iter().map(Path::new).find(|dir| is_dir(dir))?;
+    WEBKIT_HELPERS.iter().find_map(|helper| {
+        let path = dir.join(helper);
+        match executable(&path) {
+            Some(true) => None,
+            Some(false) => Some(format!("{} cannot be run (it is not executable).", path.display())),
+            None => Some(format!("{} is missing.", path.display())),
+        }
+    })
+}
+
+/// [`webkit_helpers_problem`] on this system.
+#[cfg(target_os = "linux")]
+#[must_use]
+pub fn webkit_helpers_problem_here() -> Option<String> {
+    use std::os::unix::fs::PermissionsExt;
+    webkit_helpers_problem(&WEBKIT_HELPER_DIRS, Path::is_dir, |path| {
+        std::fs::metadata(path).ok().map(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+    })
+}
+
 /// Where downloads are saved ([`crate::ShellConfig::download_folder`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DownloadFolder {
@@ -504,6 +546,26 @@ pub const UPLOAD_SCRIPT: &str = r"(() => {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn webkit_helpers_that_are_missing_or_cannot_run_are_named_and_an_unknown_layout_is_left_alone() {
+        let dirs = ["/a/webkit2gtk-4.1", "/b/webkit2gtk-4.1"];
+        let only_b = |dir: &Path| dir == Path::new("/b/webkit2gtk-4.1");
+        let all_fine = |_: &Path| Some(true);
+        assert_eq!(webkit_helpers_problem(&dirs, only_b, all_fine), None);
+        let web_not_executable = |path: &Path| Some(path != Path::new("/b/webkit2gtk-4.1/WebKitWebProcess"));
+        assert_eq!(
+            webkit_helpers_problem(&dirs, only_b, web_not_executable).as_deref(),
+            Some("/b/webkit2gtk-4.1/WebKitWebProcess cannot be run (it is not executable).")
+        );
+        let network_missing =
+            |path: &Path| (path != Path::new("/b/webkit2gtk-4.1/WebKitNetworkProcess")).then_some(true);
+        assert_eq!(
+            webkit_helpers_problem(&dirs, only_b, network_missing).as_deref(),
+            Some("/b/webkit2gtk-4.1/WebKitNetworkProcess is missing.")
+        );
+        assert_eq!(webkit_helpers_problem(&dirs, |_: &Path| false, |_: &Path| None), None, "an unknown layout");
+    }
 
     #[test]
     fn devtools_open_only_in_debug_builds_and_only_when_asked() {

@@ -2023,6 +2023,7 @@ dependencies = [
 name = "noirapi-shell"
 version = "0.1.0"
 dependencies = [
+ "gtk",
  "iana-time-zone",
  "noirapi-shell-php",
  "serde_json",

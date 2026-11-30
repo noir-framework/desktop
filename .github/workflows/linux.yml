@@ -161,6 +161,50 @@ jobs:
         timeout-minutes: 15
         run: .github/scripts/linux-guard-tests.sh smoke/guard
 
+      # a message the window cannot show is a GTK dialog in a process of its own (alert.rs): first the dialog alone
+      # (NOIRAPI_ALERT; Return is OK, Escape is Cancel), then a real failure: WebKitGTK's page process made
+      # unrunnable, which the shell must catch before WebKit ends the app without a word
+      - name: Messages the window cannot show (GTK dialogs)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          set +e
+          failed=0
+          dialog() { # wait for a visible window titled like the app, not the app's own ($1: the pid to skip)
+            for _ in $(seq 20); do
+              for w in $(xdotool search --onlyvisible --name '^Noirapi Hello$' 2> /dev/null); do
+                [ "$(xdotool getwindowpid "$w")" != "$1" ] && { echo "$w"; return; }
+              done
+              sleep 1
+            done
+          }
+          spec='{"title":"Noirapi Hello","text":"A test message.","ok_cancel":true}'
+          for key in Return Escape; do
+            NOIRAPI_ALERT="$spec" hello & pid=$!
+            w=$(dialog 0)
+            [ -n "$w" ] || { echo "FAIL no dialog for $key"; failed=1; kill $pid; continue; }
+            xdotool windowactivate --sync "$w"; sleep 0.3; xdotool key "$key"
+            wait $pid; code=$?
+            expected=$([ $key = Return ] && echo 0 || echo 1)
+            [ $code = $expected ] && echo "PASS $key answers $code" || { echo "FAIL $key answered $code, not $expected"; failed=1; }
+          done
+          helper=$(ls /usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/WebKitWebProcess)
+          sudo chmod -x "$helper"
+          rm -rf ~/.local/share/org.noirapi.hello
+          hello > smoke/broken-webkit.out 2>&1 & pid=$!
+          w=$(dialog $pid)
+          if [ -n "$w" ]; then
+            import -window root smoke/broken-webkit.png
+            xdotool windowactivate --sync "$w"; sleep 0.3; xdotool key Return
+            wait $pid; code=$?
+            echo "PASS a broken WebKitGTK is a dialog, then the app ends (exit $code)"
+          else
+            echo "FAIL no dialog for a broken WebKitGTK"; failed=1; kill $pid 2> /dev/null
+          fi
+          sudo chmod +x "$helper"
+          grep -q 'WebKitWebProcess cannot be run' smoke/broken-webkit.out || { echo "FAIL stderr does not name the helper"; failed=1; }
+          [ -e ~/.local/share/org.noirapi.hello/logs/php.log ] && { echo "FAIL PHP started with a broken WebKitGTK"; failed=1; }
+          exit $failed
+
       - name: Upload the run's logs and screenshots
         if: always()
         uses: actions/upload-artifact@v7
