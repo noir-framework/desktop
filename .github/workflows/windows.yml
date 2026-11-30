@@ -223,8 +223,8 @@ jobs:
 
       # --remote-debugging-port opened DevTools in an installed app, through WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS or
       # WebView2's policy in the registry (guard.rs). A release build removes the variable, refuses to start under the
-      # policy, and ends when a debugging port opens anyway (DevToolsActivePort in its profile). The debug build first:
-      # its own port (NOIRAPI_DEVTOOLS_PORT) must write that file, or the port watch would see nothing. Whether the
+      # policy, and ends when a debugging port opens anyway: a port its WebView2 browser process listens on. The debug
+      # build first, where the same watch only notes the port: its own port (NOIRAPI_DEVTOOLS_PORT) must be seen. Whether the
       # variable or the policy open the port in a debug build depends on the WebView2 (157 here ignored the variable
       # next to the app's own arguments; another PC's did not), so those are only recorded.
       - name: A release build keeps DevTools closed (environment, registry, port watch)
@@ -260,7 +260,6 @@ jobs:
             }
             $result = @{
               Listening = $listening
-              PortFile  = Test-Path "$base\EBWebView\DevToolsActivePort"
               Exited    = $app.HasExited
               PhpLog    = Test-Path $phpLog
               Title     = if ($app.HasExited) { '' } else { (Get-Process -Id $app.Id).MainWindowTitle }
@@ -273,10 +272,12 @@ jobs:
             return $result
           }
 
-          '== debug build, its own port (NOIRAPI_DEVTOOLS_PORT): Chromium writes DevToolsActivePort'
+          '== debug build, its own port (NOIRAPI_DEVTOOLS_PORT): the port watch sees it'
           $r = Start-Hello target/debug/hello.exe -OwnPort -Starts
           if ($r.Exited -or -not $r.Listening) { throw "NOIRAPI_DEVTOOLS_PORT did not open port $port in a debug build" }
-          if (-not $r.PortFile) { throw 'the open port wrote no DevToolsActivePort: the release build''s port watch would not see it' }
+          if (-not (Select-String -Path $phpLog -Pattern "webview: a debugging port listens: $port " -Quiet)) {
+            throw 'the port watch did not see the open port: a release build would not end'
+          }
           '-- debug build, with the variable (for the record: does this WebView2 honour it?)'
           $r = Start-Hello target/debug/hello.exe -EnvArgs -Starts
           "   the variable opened the port in a debug build: $($r.Listening)"
@@ -284,7 +285,7 @@ jobs:
           '== release build, with the variable: removed, so no port, and the app runs on'
           $r = Start-Hello target/release/hello.exe -EnvArgs -Starts
           if ($r.Exited) { throw 'the release build ended by itself (a debugging port, or a crash)' }
-          if ($r.Listening -or $r.PortFile) { throw "a release build opened DevTools on port $port" }
+          if ($r.Listening) { throw "a release build opened DevTools on port $port" }
           if (-not (Select-String -Path $phpLog -Pattern 'a release build ignores WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS' -Quiet)) {
             throw 'php.log does not say the release build dropped the variable'
           }
@@ -299,7 +300,7 @@ jobs:
             '-- release build: refuses to start, with a message box, before PHP and WebView2'
             $r = Start-Hello target/release/hello.exe
             if ($r.Exited) { throw 'the release build ended without its message' }
-            if ($r.Listening -or $r.PortFile) { throw "a release build opened DevTools on port $port under the policy" }
+            if ($r.Listening) { throw "a release build opened DevTools on port $port under the policy" }
             if ($r.PhpLog) { throw 'the release build started PHP under the policy' }
             if ($r.Title -ne 'Noirapi Hello') { throw "no message box from the app (its window: '$($r.Title)')" }
           } finally {

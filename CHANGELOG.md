@@ -12,8 +12,9 @@
   - It refuses to start, with a message naming the key, when a WebView2 policy under
     `Software\Policies\Microsoft\Edge\WebView2` (HKLM or HKCU) sets `AdditionalBrowserArguments`,
     `BrowserExecutableFolder` or `UserDataFolder` for its exe, its identifier or every app (`*`).
-  - It ends at once, noting "exit: a debugging port opened" in `php.log`, if a debugging port opens anyway. Chromium
-    writes `DevToolsActivePort` into the profile when its port listens.
+  - It ends at once, noting "exit: a debugging port opened" in `php.log`, if a debugging port opens anyway: a TCP
+    port that WebView2's browser process (`msedgewebview2.exe`, a child of the app) listens on. Chromium's
+    `DevToolsActivePort` file was no signal, because WebView2 157 did not write it. A debug build only notes the port.
   - Linux: GTK's inspector no longer opens with `Ctrl+Shift+D` or `Ctrl+Shift+I`. The user's own GTK setting
     (`org.gtk.Settings.Debug enable-inspector-keybinding`) turned those keys on in the file picker, and the inspector
     can switch the web view's developer extras back on. `WEBKIT_INSPECTOR_HTTP_SERVER` served the window to any
@@ -22,7 +23,7 @@
 
   Debug builds keep every switch, and `NOIRAPI_DEVTOOLS_PORT` still opens DevTools there. So a live DevTools check
   of an app now needs a debug build of it. The Windows CI checks it in real windows. In the debug build, the app's own
-  port must write `DevToolsActivePort`. In the release build, the variable must leave the port closed with the app
+  port must be seen by the same watch. In the release build, the variable must leave the port closed with the app
   running, and the policy must stop the start at its message box, before PHP. Whether the variable works at all
   depends on the WebView2: the CI runner's 157 ignored it next to the app's own arguments, another PC's did not. The same CI's self-test
   step no longer fails when it reads `selftest.log` while PHP holds its write lock.

@@ -8,15 +8,14 @@
 //!    GTK's `GTK_DEBUG` (`interactive` opens GTK's inspector).
 //! 2. Windows, [`policies`]: WebView2's policies in the registry (`Software\Policies\Microsoft\Edge\WebView2`, HKLM
 //!    and HKCU), which a process cannot take away from it, keep the app from starting, with a message naming the key.
-//! 3. Windows, [`watch_port`]: whatever opened it, a debugging port ends the app. Chromium writes `DevToolsActivePort`
-//!    into the profile once its port listens, so the file's appearance is the signal.
+//! 3. Windows, [`watch_port`]: whatever opened it, a debugging port ends the app. WebView2's browser process, a
+//!    child of the app (`msedgewebview2.exe`), listens on no TCP port otherwise. (Chromium's `DevToolsActivePort` file
+//!    is no signal: WebView2 157 did not write it.) A debug build only notes the port in `php.log`.
 //! 4. Linux, [`block_gtk_inspector`]: GTK's inspector (`Ctrl+Shift+I`, `Ctrl+Shift+D` in any of the app's windows,
 //!    once the user's `org.gtk.Settings.Debug enable-inspector-keybinding` is on) does not open. It edits any object's
 //!    properties, the web view's `enable-developer-extras` too, which brings back the web inspector.
 
 use std::ffi::OsString;
-use std::path::Path;
-use std::thread;
 use std::time::Duration;
 
 /// Where WebView2 reads its policies, under `HKEY_LOCAL_MACHINE` and `HKEY_CURRENT_USER`: one key per setting, one
@@ -24,11 +23,11 @@ use std::time::Duration;
 pub const POLICY_KEY: &str = r"Software\Policies\Microsoft\Edge\WebView2";
 
 /// The policies that refuse a start: arguments for the browser (the debugging port), another browser altogether, and
-/// another profile folder, where [`watch_port`] would not look.
+/// another profile folder.
 pub const POLICY_SETTINGS: [&str; 3] = ["AdditionalBrowserArguments", "BrowserExecutableFolder", "UserDataFolder"];
 
-/// The file Chromium writes into its profile (WebView2's user data folder) while its debugging port listens.
-pub const ACTIVE_PORT_FILE: &str = "DevToolsActivePort";
+/// WebView2's browser process: the one of the app's child processes that would listen on a debugging port.
+pub const BROWSER_EXE: &str = "msedgewebview2.exe";
 
 /// How often [`watch_port`] looks.
 const WATCH_EVERY: Duration = Duration::from_millis(250);
@@ -111,21 +110,155 @@ pub fn policies() -> Vec<Policy> {
     found
 }
 
-/// Ends the app (`end`) as soon as `profile` (WebView2's user data folder) holds [`ACTIVE_PORT_FILE`]: a debugging
-/// port listens, opened by whatever way. A file an earlier run left is removed first; one that cannot be removed
-/// (or a folder of that name) ends the app at once.
-pub fn watch_port(profile: &Path, end: impl FnOnce(&Path) + Send + 'static) {
-    let file = profile.join(ACTIVE_PORT_FILE);
-    let _ = std::fs::remove_file(&file);
-    thread::spawn(move || {
+/// A process and a TCP port it listens on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Listener {
+    pub pid: u32,
+    pub port: u16,
+}
+
+/// A process: its id, its parent's, its exe's file name.
+#[derive(Debug, Clone)]
+pub struct Process {
+    pub pid: u32,
+    pub parent: u32,
+    pub exe: String,
+}
+
+/// The debugging ports among `listening` (every listening TCP socket on the PC): those of the app's (`app`) child
+/// processes that are WebView2's browser ([`BROWSER_EXE`], any case). Other children (a browser the app opened a link
+/// in) are not WebView2's.
+#[must_use]
+pub fn debugging_ports(listening: &[Listener], processes: &[Process], app: u32) -> Vec<Listener> {
+    let browsers: Vec<u32> = processes
+        .iter()
+        .filter(|process| process.parent == app && process.exe.eq_ignore_ascii_case(BROWSER_EXE))
+        .map(|process| process.pid)
+        .collect();
+    listening.iter().filter(|listener| browsers.contains(&listener.pid)).copied().collect()
+}
+
+/// Calls `found` once, with the first debugging port of WebView2's browser ([`debugging_ports`]); looks every
+/// [`WATCH_EVERY`] until then.
+#[cfg(windows)]
+pub fn watch_port(found: impl FnOnce(Listener) + Send + 'static) {
+    std::thread::spawn(move || {
+        let app = std::process::id();
         loop {
-            if file.symlink_metadata().is_ok() {
-                end(&file);
+            if let Some(&port) = debugging_ports(&win::listening(), &win::processes(), app).first() {
+                found(port);
                 return;
             }
-            thread::sleep(WATCH_EVERY);
+            std::thread::sleep(WATCH_EVERY);
         }
     });
+}
+
+/// The PC's processes and listening TCP sockets, from Windows.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod win {
+    use super::{Listener, Process};
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE, NO_ERROR};
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GetExtendedTcpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER,
+    };
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    };
+
+    const AF_INET: u32 = 2;
+    const AF_INET6: u32 = 23;
+
+    /// Every process: id, parent, exe name.
+    pub fn processes() -> Vec<Process> {
+        let mut found = Vec::new();
+        // SAFETY: a snapshot handle, closed below; each entry is a PROCESSENTRY32W with its dwSize set, as the calls
+        // require, and szExeFile is read up to its NUL within its fixed 260 units.
+        unsafe {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snapshot == INVALID_HANDLE_VALUE {
+                return found;
+            }
+            let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+            entry.dwSize = u32::try_from(size_of::<PROCESSENTRY32W>()).unwrap_or(0);
+            let mut more = Process32FirstW(snapshot, &raw mut entry) != 0;
+            while more {
+                let name = &entry.szExeFile;
+                let len = name.iter().position(|&unit| unit == 0).unwrap_or(name.len());
+                found.push(Process {
+                    pid: entry.th32ProcessID,
+                    parent: entry.th32ParentProcessID,
+                    exe: String::from_utf16_lossy(&name[..len]),
+                });
+                more = Process32NextW(snapshot, &raw mut entry) != 0;
+            }
+            CloseHandle(snapshot);
+        }
+        found
+    }
+
+    /// Every listening TCP socket, IPv4 and IPv6, with its process.
+    pub fn listening() -> Vec<Listener> {
+        let mut found = Vec::new();
+        for (family, row_size) in
+            [(AF_INET, size_of::<MIB_TCPROW_OWNER_PID>()), (AF_INET6, size_of::<MIB_TCP6ROW_OWNER_PID>())]
+        {
+            let Some(table) = table(family) else { continue };
+            // the table: a u32 count, then the rows (each 4-aligned) after the count's own alignment padding (none
+            // for these u32-only rows; MIB_TCP6ROW_OWNER_PID starts with bytes, 4-aligned too)
+            let count = table.first().copied().unwrap_or(0) as usize;
+            let bytes = table.len() * 4;
+            for row in 0..count {
+                let start = 4 + row * row_size;
+                if start + row_size > bytes {
+                    break;
+                }
+                // SAFETY: the row lies inside the buffer (checked above); read as a copy, whatever its alignment
+                let listener = unsafe {
+                    let at = table.as_ptr().cast::<u8>().add(start);
+                    if family == AF_INET {
+                        let row = at.cast::<MIB_TCPROW_OWNER_PID>().read_unaligned();
+                        (row.dwOwningPid, row.dwLocalPort)
+                    } else {
+                        let row = at.cast::<MIB_TCP6ROW_OWNER_PID>().read_unaligned();
+                        (row.dwOwningPid, row.dwLocalPort)
+                    }
+                };
+                // the port is in network byte order in the low 16 bits
+                let port = u16::from_be(u16::try_from(listener.1 & 0xffff).unwrap_or(0));
+                found.push(Listener { pid: listener.0, port });
+            }
+        }
+        found
+    }
+
+    /// `GetExtendedTcpTable`'s listeners table for `family`, as u32s (the table's alignment).
+    fn table(family: u32) -> Option<Vec<u32>> {
+        let mut size = 0u32;
+        // SAFETY: first with no buffer, to learn the size; then a buffer of at least that size (sockets may appear
+        // in between: ERROR_INSUFFICIENT_BUFFER again, so a few tries with the new size)
+        unsafe {
+            GetExtendedTcpTable(std::ptr::null_mut(), &raw mut size, 0, family, TCP_TABLE_OWNER_PID_LISTENER, 0);
+            for _ in 0..4 {
+                let mut buffer = vec![0u32; (size as usize).div_ceil(4) + 1];
+                let mut given = u32::try_from(buffer.len() * 4).unwrap_or(u32::MAX);
+                let result = GetExtendedTcpTable(
+                    buffer.as_mut_ptr().cast(),
+                    &raw mut given,
+                    0,
+                    family,
+                    TCP_TABLE_OWNER_PID_LISTENER,
+                    0,
+                );
+                if result == NO_ERROR {
+                    return Some(buffer);
+                }
+                size = given;
+            }
+        }
+        None
+    }
 }
 
 /// GTK's inspector stays shut in every window of the app, the file picker too: `GtkWindow`'s `enable-debugging`
@@ -165,7 +298,6 @@ pub fn block_gtk_inspector() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc;
 
     #[test]
     fn release_builds_drop_the_web_views_and_gtks_switches_and_debug_builds_keep_them() {
@@ -227,17 +359,29 @@ mod tests {
     }
 
     #[test]
-    fn the_port_file_ends_the_app_and_an_old_one_is_cleared_first() {
-        let profile = std::env::temp_dir().join(format!("noirapi-guard-{}", std::process::id()));
-        std::fs::create_dir_all(&profile).unwrap();
-        std::fs::write(profile.join(ACTIVE_PORT_FILE), "9222\n/devtools/browser/old\n").unwrap();
-
-        let (ended, seen) = mpsc::channel();
-        watch_port(&profile, move |file| ended.send(file.to_path_buf()).unwrap());
-        assert!(seen.recv_timeout(WATCH_EVERY * 4).is_err(), "an earlier run's file does not count");
-
-        std::fs::write(profile.join(ACTIVE_PORT_FILE), "9222\n/devtools/browser/new\n").unwrap();
-        assert_eq!(seen.recv_timeout(Duration::from_secs(5)).unwrap(), profile.join(ACTIVE_PORT_FILE));
-        std::fs::remove_dir_all(&profile).unwrap();
+    fn only_webview2s_browser_among_the_apps_children_counts() {
+        let process = |pid, parent, exe: &str| Process { pid, parent, exe: exe.to_string() };
+        let processes = [
+            process(10, 1, "hello.exe"),
+            process(20, 10, "msedgewebview2.exe"),
+            process(21, 20, "msedgewebview2.exe"),
+            process(30, 10, "chrome.exe"),
+            process(40, 99, "MSEdgeWebView2.exe"),
+            process(50, 10, "MSEDGEWEBVIEW2.EXE"),
+        ];
+        let listening = [
+            Listener { pid: 20, port: 9222 },
+            Listener { pid: 21, port: 1111 },
+            Listener { pid: 30, port: 2222 },
+            Listener { pid: 40, port: 3333 },
+            Listener { pid: 50, port: 4444 },
+            Listener { pid: 10, port: 5555 },
+        ];
+        assert_eq!(
+            debugging_ports(&listening, &processes, 10),
+            [Listener { pid: 20, port: 9222 }, Listener { pid: 50, port: 4444 }],
+            "a renderer (21), another app's WebView2 (40), a browser opened for a link (30) and the app itself (10) do not"
+        );
+        assert_eq!(debugging_ports(&listening, &processes, 77), Vec::<Listener>::new());
     }
 }

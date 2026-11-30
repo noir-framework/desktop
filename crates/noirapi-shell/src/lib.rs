@@ -444,16 +444,6 @@ pub fn run(config: ShellConfig, context: tauri::Context<Wry>) {
             if !cfg!(debug_assertions) {
                 guard::block_gtk_inspector();
             }
-            // whatever opened it, a debugging port ends a release build (guard): WebView2's profile is EBWebView there
-            #[cfg(windows)]
-            if !cfg!(debug_assertions) {
-                if let Ok(base) = app.path().app_local_data_dir() {
-                    guard::watch_port(&base.join("EBWebView"), |file| {
-                        noirapi_shell_php::embed::note(&format!("exit: a debugging port opened ({})", file.display()));
-                        end_now(1);
-                    });
-                }
-            }
             let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title(title)
                 .inner_size(window.width, window.height)
@@ -856,6 +846,23 @@ fn cloak(_window: &WebviewWindow<Wry>, _on: bool) -> bool {
 /// first thing seen, however quick PHP was), or shows why it could not start.
 fn open_when_ready(handle: &AppHandle, config: &ShellConfig) {
     let result = start_php(handle, config);
+    // php.log is open now, and WebView2's browser still starting: whatever opened it, a debugging port ends a release
+    // build (guard); a debug build notes it (NOIRAPI_DEVTOOLS_PORT)
+    #[cfg(windows)]
+    guard::watch_port(|port| {
+        if cfg!(debug_assertions) {
+            noirapi_shell_php::embed::note(&format!(
+                "webview: a debugging port listens: {} (process {})",
+                port.port, port.pid
+            ));
+        } else {
+            noirapi_shell_php::embed::note(&format!(
+                "exit: a debugging port opened: {} (process {})",
+                port.port, port.pid
+            ));
+            end_now(1);
+        }
+    });
 
     // the window is built right after this thread starts and goes on screen when the loading page has painted; wait
     // for that if PHP was quicker (at most REVEAL_TIMEOUT: the window is on screen by then anyway)

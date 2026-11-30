@@ -28,6 +28,12 @@ sha2 = "0.10.9"
 tiny_http = "0.12"
 # Windows: WebView2's policies in the registry (noirapi-shell guard.rs); already in the tree through tauri-build
 winreg = "0.56"
+# Windows: WebView2's listening ports (noirapi-shell guard.rs); already in the tree through winreg
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_System_Diagnostics_ToolHelp",
+] }
 
 # The Rust half of the quality gate (build/scripts/gate.sh): clippy pedantic, warnings are errors (-D warnings),
 # no unsafe code outside the module that calls the embedded PHP (noirapi-shell-php's embed::ffi, each call with a
