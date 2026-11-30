@@ -890,13 +890,21 @@ fn open_when_ready(handle: &AppHandle, config: &ShellConfig) {
         thread::sleep(Duration::from_millis(10));
     }
 
+    // in php.log: a window that stays on the loading page shows here whether the shell sent it on (never the URL:
+    // on Linux it carries the start's token)
+    let painted = if MAIN_ON_SCREEN.load(Ordering::SeqCst) { "painted" } else { "not painted yet" };
     match result {
         Ok(url) => match (handle.get_webview_window("main"), url.parse()) {
             (Some(window), Ok(url)) => {
-                let _ = window.navigate(url);
+                noirapi_shell_php::embed::note(&format!(
+                    "window: to the app's first page (the loading page {painted})"
+                ));
+                if let Err(e) = window.navigate(url) {
+                    noirapi_shell_php::embed::note(&format!("window: the first page did not open: {e}"));
+                }
             }
             (_, Err(e)) => show_error(handle, &format!("bad URL {url}: {e}"), ""),
-            (None, _) => {}
+            (None, _) => noirapi_shell_php::embed::note("window: no main window to open the first page in"),
         },
         Err(e) => show_error(handle, &e.message, &e.log.display().to_string()),
     }

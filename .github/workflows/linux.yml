@@ -86,7 +86,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ./examples/hello/dist/*.deb
-          sudo apt-get install -y -qq --no-install-recommends xvfb openbox wmctrl xdotool x11-utils imagemagick \
+          sudo apt-get install -y -qq --no-install-recommends xvfb openbox wmctrl xdotool x11-utils imagemagick gdb \
             python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1 > /dev/null
           dpkg -s "$(dpkg-deb -f examples/hello/dist/*.deb Package)" | grep -E '^(Package|Version|Depends):'
           # Ubuntu 24.04 may refuse unprivileged user namespaces (WebKit's sandbox uses them): recorded, not changed
@@ -185,6 +185,10 @@ jobs:
               port=$(ss -ltnp | grep '"hello"' | grep -oE '127\.0\.0\.1:[0-9]+' | head -1)
               echo "-- curl http://$port/ (the gate answers without its token): $(curl -s -m 5 -o /dev/null -w '%{http_code}' "http://$port/")"
               echo "-- WebKit's processes:"; ps -eo pid,ppid,comm | grep -E 'hello|WebKit'
+              echo "-- php.log:"; cat "$base/logs/php.log"
+              # where each of the app's threads is: a main thread stuck in a call shows there
+              sudo gdb -p "$pid" -batch -ex "thread apply all bt 25" > smoke/hello-threads.txt 2>&1
+              echo "-- the main thread:"; awk '/^Thread 1 /,/^$/' smoke/hello-threads.txt | head -30
             fi
             kill "$pid" 2> /dev/null; wait "$pid" 2> /dev/null
           }
