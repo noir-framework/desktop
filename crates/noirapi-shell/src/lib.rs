@@ -883,8 +883,15 @@ fn open_when_ready(handle: &AppHandle, config: &ShellConfig) {
         }
     });
 
-    // the window is built right after this thread starts and goes on screen when the loading page has painted; wait
-    // for that if PHP was quicker (at most REVEAL_TIMEOUT: the window is on screen by then anyway)
+    // the window is built on the main thread while PHP starts here, and goes on screen when the loading page has
+    // painted. First the window itself: on a slow machine it comes after PHP (a GitHub Linux runner without a GPU
+    // built it more than 3 s later, and the window, sent nowhere, stayed on the loading page). At most DRAW_TIMEOUT:
+    // watch_first_page ends the app by then. Then its paint, if PHP was quicker (at most REVEAL_TIMEOUT: the window
+    // is on screen by then anyway)
+    let waiting = Instant::now();
+    while handle.get_webview_window("main").is_none() && waiting.elapsed() < DRAW_TIMEOUT {
+        thread::sleep(Duration::from_millis(10));
+    }
     let waiting = Instant::now();
     while !MAIN_ON_SCREEN.load(Ordering::SeqCst) && waiting.elapsed() < REVEAL_TIMEOUT {
         thread::sleep(Duration::from_millis(10));

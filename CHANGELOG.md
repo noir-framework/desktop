@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **A slow machine's window no longer stays on the loading page.** PHP starts on its own thread while the main
+  thread builds the window. Once PHP was ready, the shell waited at most 3 s for the loading page to paint, then sent
+  the window to the app's first page. When the window itself did not exist yet, the window was sent nowhere and stayed
+  on "Starting…" for good. A GitHub Linux runner without a GPU built it more than 3 s after PHP was ready. The shell
+  now waits for the window first, for up to `DRAW_TIMEOUT`, after which the "did not draw" message ends the app
+  anyway. Error messages for the window take the same path. `php.log` notes the step ("window: to the app's first
+  page …", or why not), never the URL, which carries the start's token on Linux.
 - **Linux CI** (`.github/workflows/linux.yml`, Ubuntu 24.04, GitHub's standard runners). It builds `examples/hello`'s
   `.deb` with `build-linux.sh` (the build images kept in GitHub's cache), installs it with apt as a user would, and
   runs it on Xvfb with a window manager. The self-test runs in the real window over two starts, as on macOS. A
