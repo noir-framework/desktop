@@ -197,6 +197,15 @@ those systems: a Docker matrix under WSLg (one official image per distro: instal
 the app, run a self-test, screenshots) for every build, and a real desktop (Hyper-V Quick Create Ubuntu, or VirtualBox
 with Ubuntu/Fedora ISOs) once before a release, for the file manager, keyring, Wayland and scaling.
 
+## The Linux CI
+
+`.github/workflows/linux.yml` builds `examples/hello`'s `.deb` on GitHub's Ubuntu 24.04 runner, installs it with apt
+and runs it on Xvfb with openbox: the self-test over two starts, then `.github/scripts/linux-guard-tests.sh`. Keys
+sent with `xdotool` reach a GTK window reliably there; under WSLg they reached it only now and then, so run the guard
+tests locally in a container with its own Xvfb and openbox, not on WSLg's display. A GTK file picker that has saved its
+layout once can take Ctrl+Shift+D itself, so the keys' control is a plain GTK window (`gtk-probe.py plain`), and the
+check on the app's picker presses Escape after it: the picker closing shows the keys arrived.
+
 ## Still to do for a Linux release
 
 - An https call from PHP on each distribution of the test matrix (the CA bundle above).

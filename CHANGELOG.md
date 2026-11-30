@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Linux CI** (`.github/workflows/linux.yml`, Ubuntu 24.04, GitHub's standard runners). It builds `examples/hello`'s
+  `.deb` with `build-linux.sh` (the build images kept in GitHub's cache), installs it with apt as a user would, and
+  runs it on Xvfb with a window manager. The self-test runs in the real window over two starts, as on macOS. A
+  stand-in `xdg-open` shows that the web page reached the browser. Then `.github/scripts/linux-guard-tests.sh` checks
+  `guard.rs`: each way in is first shown to work on the runner with WebKitGTK or GTK on their own, then must fail
+  against the app. Run against master's build, the same script fails 13 of its 21 checks.
 - **Release builds keep DevTools closed.** `--remote-debugging-port` opened DevTools in an installed app, and anything
   on the PC could then drive the signed-in window through that port. The switch reaches WebView2 from the environment
   (`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`) or from its policies in the registry. A release build now has three layers

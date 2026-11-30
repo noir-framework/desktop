@@ -1,0 +1,160 @@
+# The shell on Linux (x64), on GitHub's standard hosted runners (free while this repo is public; larger runners are
+# billed: don't use them). The logs and artifacts are public, and runs from forks get no secrets.
+#
+#   1. examples/hello's app.phar (stage-app.sh), as the Windows workflow stages it
+#   2. the Linux build images (build/docker: php-linux, PHP compiled from php.net's source; tauri-linux), kept in
+#      GitHub's cache
+#   3. examples/hello's .deb (build/scripts/build-linux.sh: compiled on Debian 12), installed with apt on Ubuntu 24.04,
+#      as a user installs it
+#   4. the self-test in the real window (examples/hello/app/htdocs/selftest.php), on Xvfb with a window manager, over
+#      two starts: uploads, a 303 after a POST, files from PHP (whole and a Range), an attachment saved to ~/Downloads,
+#      a web page handed to the browser (xdg-open), cookies and localStorage across a restart, https from PHP
+#   5. noirapi-shell's guard.rs (.github/scripts/linux-guard-tests.sh): no inspector from WebKitGTK's or GTK's
+#      switches, GTK's inspector keys shut, code from outside the system's folders keeps out or ends the app; each way
+#      in shown to work on this runner first (WebKitGTK and GTK on their own)
+name: Linux
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # as build/scripts/build-linux.sh
+  PHP_IMAGE: noirapi-desktop-php-linux:8.5.13-ts
+  TAURI_IMAGE: noirapi-desktop-tauri-linux:2.12.6
+
+jobs:
+  linux:
+    # pinned, not ubuntu-latest: an image change should be a commit here
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: app.phar (stage-app.sh)
+        run: |
+          docker run --rm -e PHP_BIN=php -v "$PWD:/src" -w /src php:8.5-cli-bookworm bash -c \
+            "apt-get update -qq && apt-get install -y -qq rsync > /dev/null && build/scripts/stage-app.sh examples/hello \
+             && chown -R $(id -u):$(id -g) examples/hello/build"
+          ls -la examples/hello/build
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: 'Image: PHP for Linux (php-linux.Dockerfile)'
+        uses: docker/build-push-action@v6
+        with:
+          context: build/docker
+          file: build/docker/php-linux.Dockerfile
+          tags: ${{ env.PHP_IMAGE }}
+          load: true
+          cache-from: type=gha,scope=php-linux
+          cache-to: type=gha,mode=max,scope=php-linux
+
+      - name: 'Image: Rust and Tauri for Linux (tauri-linux.Dockerfile)'
+        uses: docker/build-push-action@v6
+        with:
+          context: build/docker
+          file: build/docker/tauri-linux.Dockerfile
+          tags: ${{ env.TAURI_IMAGE }}
+          load: true
+          cache-from: type=gha,scope=tauri-linux
+          cache-to: type=gha,mode=max,scope=tauri-linux
+
+      - name: Build examples/hello (.deb, build-linux.sh)
+        # DOCKER_DISK=none: no disk I/O caps on the runner (limits.sh); the images are there, so not built again
+        run: |
+          SKIP_STAGE=1 DOCKER_DISK=none build/scripts/build-linux.sh examples/hello
+          ls -la examples/hello/dist
+
+      - name: Install it (apt), and a desktop to run it on
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ./examples/hello/dist/*.deb
+          sudo apt-get install -y -qq --no-install-recommends xvfb openbox wmctrl xdotool x11-utils imagemagick zenity \
+            python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1 > /dev/null
+          dpkg -s "$(dpkg-deb -f examples/hello/dist/*.deb Package)" | grep -E '^(Package|Version|Depends):'
+          # Ubuntu 24.04 may refuse unprivileged user namespaces (WebKit's sandbox uses them): recorded, not changed
+          sysctl kernel.apparmor_restrict_unprivileged_userns kernel.unprivileged_userns_clone 2> /dev/null || true
+          Xvfb :99 -screen 0 1600x1000x24 > /dev/null 2>&1 &
+          sleep 1
+          DISPLAY=:99 openbox > /dev/null 2>&1 &
+          echo "DISPLAY=:99" >> "$GITHUB_ENV"
+          # what a desktop has: the user's folders (where downloads go), and a browser: here a stand-in that writes
+          # down what it was given
+          mkdir -p ~/Downloads ~/.config ~/bin smoke
+          echo 'XDG_DOWNLOAD_DIR="$HOME/Downloads"' > ~/.config/user-dirs.dirs
+          printf '#!/bin/sh\necho "$@" >> "$HOME/xdg-open.log"\n' > ~/bin/xdg-open
+          chmod +x ~/bin/xdg-open
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+
+      - name: Self-test in the window (examples/hello/app/htdocs/selftest.php)
+        run: |
+          base="$HOME/.local/share/org.noirapi.hello"
+          rm -rf "$base" ~/Downloads/selftest-download*.txt ~/xdg-open.log
+          phase() { # start the app with NOIRAPI_SELFTEST=<phase>, wait for the page's "DONE <phase>", close it
+            NOIRAPI_SELFTEST=$1 hello > "smoke/selftest-$1.out" 2>&1 &
+            local pid=$!
+            for _ in $(seq 120); do
+              grep -qs "^DONE $1" "$base/selftest.log" && break
+              kill -0 "$pid" 2> /dev/null || break
+              sleep 1
+            done
+            sleep 2
+            import -window root "smoke/selftest-$1.png" || true
+            cp "$base/logs/php.log" "smoke/php-selftest-$1.log" 2> /dev/null || true
+            if ! kill -0 "$pid" 2> /dev/null; then
+              local status=0
+              wait "$pid" || status=$?
+              echo "FAIL phase $1: the app ended by itself (exit status $status)" >> "$base/selftest.log"
+              return
+            fi
+            # closed as a person does (the window manager's close), so WebKit keeps its cookies; killed if that fails
+            wmctrl -c 'Noirapi Hello' || true
+            for _ in $(seq 15); do
+              kill -0 "$pid" 2> /dev/null || break
+              sleep 1
+            done
+            kill "$pid" 2> /dev/null && echo "INFO phase $1: the app did not close, killed" >> "$base/selftest.log"
+            wait "$pid" 2> /dev/null || true
+          }
+          phase 1
+          if grep -qs selftest ~/Downloads/selftest-download.txt; then
+            echo "PASS attachment saved to ~/Downloads" >> "$base/selftest.log"
+          else
+            echo "FAIL attachment saved to ~/Downloads ($(ls ~/Downloads | tr '\n' ' '))" >> "$base/selftest.log"
+          fi
+          if grep -qs '^http' ~/xdg-open.log; then
+            echo "PASS web page handed to the browser (xdg-open $(head -1 ~/xdg-open.log))" >> "$base/selftest.log"
+          else
+            echo "FAIL web page handed to the browser (xdg-open was not called)" >> "$base/selftest.log"
+          fi
+          phase 2
+          cp "$base/selftest.log" smoke/
+          cat smoke/selftest.log
+          grep -q '^DONE 1' smoke/selftest.log
+          grep -q '^DONE 2' smoke/selftest.log
+          if grep -q '^FAIL' smoke/selftest.log; then exit 1; fi
+          # a release build: noirapi must be told to keep Tracy in production mode
+          grep -q '^INFO build: NOIRAPI_RELEASE=1$' smoke/selftest.log
+
+      - name: Inspectors and foreign code stay out (linux-guard-tests.sh)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: .github/scripts/linux-guard-tests.sh smoke/guard
+
+      - name: Upload the run's logs and screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: hello-linux
+          path: smoke/
+          if-no-files-found: ignore
