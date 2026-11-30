@@ -132,12 +132,29 @@ capture. To test a package as a user gets it: a `debian:12` image with WebKitGTK
 `apt-get install ./<app>.deb` as root, then the app as a user with the WSL user's id (`runuser -u`), and
 `--network host` when the app signs in to a development server on WSL's `localhost`.
 
-Driving WebKitGTK there (it has no DevTools port like WebView2; `php.log` and screenshots show what happened):
+Driving WebKitGTK there (a release build has no inspector, see below; `php.log` and screenshots show what happened):
 
 - a click is lost unless the pointer moves onto the target and rests there ~0.4 s before `mousedown`/`mouseup`;
 - typing goes nowhere until the field is clicked;
 - the GTK file picker is a window of its own ("Select Files"): `ctrl+l`, the full path, `Return`. A real desktop (GNOME, KDE; Wayland on real hardware) is still needed for the file manager, the keyring,
 scaling and installing the package.
+
+## Inspectors in a release build
+
+Checked 2026-11-30 on Debian 12 (WebKitGTK 4.1, GTK 3) with a release build of `examples/hello`, before and after
+`noirapi-shell`'s `guard.rs`:
+
+| Way in | Before | Now |
+|---|---|---|
+| `WEBKIT_INSPECTOR_HTTP_SERVER=127.0.0.1:9223` | a "Remote inspector" page on that port, the window listed as an inspectable target, developer extras off or not | removed from the process: no port |
+| `WEBKIT_INSPECTOR_SERVER` | the same, for WebKit's own inspector protocol | removed |
+| `GTK_DEBUG=interactive` | GTK's inspector at start | removed |
+| `gsettings set org.gtk.Settings.Debug enable-inspector-keybinding true`, then `Ctrl+Shift+D` or `Ctrl+Shift+I` | GTK's inspector, from the file picker ("Select Files"); the main window's keys did not reach GTK | `GtkWindow`'s `enable-debugging` handler does nothing |
+
+GTK's inspector matters because it edits any object's properties: the web view's `enable-developer-extras` brings
+back WebKit's "Inspect Element". `php.log` names the variables a release build removed ("webview: a release build
+ignores …"). Debug builds keep all of them. Not covered: code loaded into the process (`LD_PRELOAD`, `GTK_MODULES`),
+which can do anything the app can.
 
 ## Which distros a build runs on, and how to test them
 

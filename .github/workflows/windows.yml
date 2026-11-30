@@ -223,9 +223,10 @@ jobs:
 
       # --remote-debugging-port opened DevTools in an installed app, through WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS or
       # WebView2's policy in the registry (guard.rs). A release build removes the variable, refuses to start under the
-      # policy, and ends when a debugging port opens anyway (DevToolsActivePort in its profile). The debug build first,
-      # which keeps every switch: the variable must open the port and write that file on this runner's WebView2, or
-      # the release checks prove nothing.
+      # policy, and ends when a debugging port opens anyway (DevToolsActivePort in its profile). The debug build first:
+      # its own port (NOIRAPI_DEVTOOLS_PORT) must write that file, or the port watch would see nothing. Whether the
+      # variable or the policy open the port in a debug build depends on the WebView2 (157 here ignored the variable
+      # next to the app's own arguments; another PC's did not), so those are only recorded.
       - name: A release build keeps DevTools closed (environment, registry, port watch)
         if: ${{ !cancelled() }}
         timeout-minutes: 30
@@ -237,13 +238,14 @@ jobs:
           $port = 9334
           $policy = 'HKCU:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
           # starts $exe; $Starts: wait for its first page (else 20 s); returns what happened (Write-Host: not returned)
-          function Start-Hello([string] $exe, [switch] $EnvArgs, [switch] $Starts) {
+          function Start-Hello([string] $exe, [switch] $EnvArgs, [switch] $OwnPort, [switch] $Starts) {
             Get-Process hello, msedgewebview2 -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
             Start-Sleep 3
             Remove-Item -Recurse -Force $base -ErrorAction SilentlyContinue
             if ($EnvArgs) { $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$port" }
+            if ($OwnPort) { $env:NOIRAPI_DEVTOOLS_PORT = "$port" }
             $app = Start-Process $exe -PassThru
-            Remove-Item Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS -ErrorAction SilentlyContinue
+            Remove-Item Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS, Env:NOIRAPI_DEVTOOLS_PORT -ErrorAction SilentlyContinue
             if ($Starts) {
               foreach ($i in 1..90) {
                 if ((Test-Path $phpLog) -and (Select-String -Path $phpLog -Pattern ' GET / ' -Quiet -ErrorAction SilentlyContinue)) { break }
@@ -271,12 +273,13 @@ jobs:
             return $result
           }
 
-          '== debug build, with the variable: the port opens and Chromium writes DevToolsActivePort'
-          $r = Start-Hello target/debug/hello.exe -EnvArgs -Starts
-          if ($r.Exited -or -not $r.Listening) {
-            throw "the variable did not open port $port in a debug build: this WebView2 ignores it, so the release check proves nothing"
-          }
+          '== debug build, its own port (NOIRAPI_DEVTOOLS_PORT): Chromium writes DevToolsActivePort'
+          $r = Start-Hello target/debug/hello.exe -OwnPort -Starts
+          if ($r.Exited -or -not $r.Listening) { throw "NOIRAPI_DEVTOOLS_PORT did not open port $port in a debug build" }
           if (-not $r.PortFile) { throw 'the open port wrote no DevToolsActivePort: the release build''s port watch would not see it' }
+          '-- debug build, with the variable (for the record: does this WebView2 honour it?)'
+          $r = Start-Hello target/debug/hello.exe -EnvArgs -Starts
+          "   the variable opened the port in a debug build: $($r.Listening)"
 
           '== release build, with the variable: removed, so no port, and the app runs on'
           $r = Start-Hello target/release/hello.exe -EnvArgs -Starts

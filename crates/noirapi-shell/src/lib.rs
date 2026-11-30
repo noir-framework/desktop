@@ -72,7 +72,7 @@
 //!   windows) kept the process running after the main window had gone.
 
 mod alert;
-// the registry check and the port watch run on Windows only (WebView2); the tests run everywhere
+// the registry check and the port watch run on Windows only (WebView2), GTK's on Linux; the tests run everywhere
 #[cfg_attr(not(windows), allow(dead_code))]
 mod guard;
 #[cfg(not(windows))]
@@ -439,6 +439,11 @@ pub fn run(config: ShellConfig, context: tauri::Context<Wry>) {
             let data = app.path().app_local_data_dir().ok().map(|base| DataDir::new(&base).data());
             let theme = data.as_deref().and_then(webview::ui_theme);
             let title = TITLE.get().cloned().unwrap_or_else(|| app.package_info().name.clone());
+            // GTK's inspector would open in any window, the file picker's too (guard)
+            #[cfg(target_os = "linux")]
+            if !cfg!(debug_assertions) {
+                guard::block_gtk_inspector();
+            }
             // whatever opened it, a debugging port ends a release build (guard): WebView2's profile is EBWebView there
             #[cfg(windows)]
             if !cfg!(debug_assertions) {
