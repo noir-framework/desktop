@@ -28,6 +28,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  # the extensions the self-test uses, as the Windows workflow's EXTENSIONS
+  EXTENSIONS: openssl curl pdo_sqlite sqlite3 mbstring fileinfo sodium zip gd intl
   # as build/scripts/build-linux.sh
   PHP_IMAGE: noirapi-desktop-php-linux:8.5.13-ts
   TAURI_IMAGE: noirapi-desktop-tauri-linux:2.12.6
@@ -61,8 +63,11 @@ jobs:
         run: zstd -dc ~/linux-images.tar.zst | docker load
 
       - name: Build examples/hello (.deb, build-linux.sh)
-        # DOCKER_DISK=none: no disk I/O caps on the runner (limits.sh); the images are there, so not built again
+        # DOCKER_DISK=none: no disk I/O caps on the runner (limits.sh); the images are there, so not built again.
+        # The extensions the self-test uses, as the Windows CI bundles them (examples/hello's desktop.conf lists none)
         run: |
+          sed -i "s/^PHP_EXTENSIONS=\"\"/PHP_EXTENSIONS=\"$EXTENSIONS\"/" examples/hello/desktop.conf
+          grep '^PHP_EXTENSIONS=' examples/hello/desktop.conf
           SKIP_STAGE=1 DOCKER_DISK=none build/scripts/build-linux.sh examples/hello
           ls -la examples/hello/dist
 
@@ -160,6 +165,7 @@ jobs:
       - name: Why the page did not load (for the record)
         if: ${{ failure() && steps.install.outcome == 'success' }}
         run: |
+          set +e # a record: every try runs, whatever the one before it did (pkill finds nothing, a grep matches nothing)
           base="$HOME/.local/share/org.noirapi.hello"
           sudo dmesg | grep -iE 'apparmor="DENIED"|bwrap|userns' | tail -20 || true
           try() { # label, env...
