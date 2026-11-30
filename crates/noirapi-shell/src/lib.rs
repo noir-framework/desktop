@@ -386,6 +386,30 @@ static REMOTE: OnceLock<Option<RemotePages>> = OnceLock::new();
 /// The windows' title ([`ShellConfig::title`], else `productName`), for document windows too.
 static TITLE: OnceLock<String> = OnceLock::new();
 
+/// When [`run`] began: `php.log` tells how long PHP and the first page took from there ([`startup_note`]).
+static LAUNCHED: OnceLock<Instant> = OnceLock::new();
+
+/// Seconds since [`LAUNCHED`].
+fn since_launch() -> f64 {
+    LAUNCHED.get().map_or(0.0, |launched| launched.elapsed().as_secs_f64())
+}
+
+/// A start slower than this gets a hint in `php.log` ([`startup_note`]).
+const SLOW_START_SECS: f64 = 20.0;
+
+/// `php.log`'s line once PHP is up: how long after launch. On Linux a slow one names the usual cause: a desktop
+/// portal that is installed but never answers holds every GTK application about 25 s as it starts (GTK waits D-Bus's
+/// default timeout for it, in `g_application_register`), ours as any other.
+fn startup_note(secs: f64, linux: bool) -> String {
+    let mut note = format!("startup: PHP up {secs:.1} s after launch");
+    if linux && secs >= SLOW_START_SECS {
+        note.push_str(
+            " (slow: a desktop portal that never answers holds every GTK app ~25 s; docs/linux-notes.md, \"A start that takes 25 s\")",
+        );
+    }
+    note
+}
+
 /// The variables a release build removed ([`guard::drop_env`]), for `php.log` once it is open.
 static DROPPED: OnceLock<Vec<String>> = OnceLock::new();
 
@@ -398,6 +422,7 @@ fn window_title(config: &ShellConfig, product_name: &str) -> String {
 /// message box instead when WebView2 cannot show the window ([`alert`]). Call it first thing in `main()`, before
 /// starting a thread: a release build removes WebView2's own variables from the environment here.
 pub fn run(config: ShellConfig, context: tauri::Context<Wry>) {
+    let _ = LAUNCHED.set(Instant::now());
     // first: WebView2 reads them when it starts, and the version check below already loads it
     let _ = DROPPED.set(guard::drop_env());
     let name = context.package_info().name.clone();
@@ -964,7 +989,8 @@ fn open_first_page(handle: &AppHandle, started: Started) {
         Ok(url) => match (handle.get_webview_window("main"), url.parse()) {
             (Some(window), Ok(url)) => {
                 noirapi_shell_php::embed::note(&format!(
-                    "window: to the app's first page (the loading page {painted})"
+                    "window: to the app's first page {:.1} s after launch (the loading page {painted})",
+                    since_launch()
                 ));
                 if let Err(e) = window.navigate(url) {
                     noirapi_shell_php::embed::note(&format!("window: the first page did not open: {e}"));
@@ -1028,6 +1054,7 @@ fn start_php(handle: &AppHandle, config: &ShellConfig) -> Result<String, StartEr
     };
 
     let php = Php::start(&options)?;
+    noirapi_shell_php::embed::note(&startup_note(since_launch(), cfg!(target_os = "linux")));
     noirapi_shell_php::embed::note(&checked);
     if let Some(dropped) = DROPPED.get().filter(|dropped| !dropped.is_empty()) {
         noirapi_shell_php::embed::note(&format!("webview: a release build ignores {}", dropped.join(", ")));
@@ -1086,6 +1113,15 @@ fn show_error(handle: &AppHandle, message: &str, log: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn php_log_tells_the_start_time_and_names_the_portal_only_for_a_slow_linux_start() {
+        assert_eq!(startup_note(0.84, true), "startup: PHP up 0.8 s after launch");
+        assert_eq!(startup_note(25.3, false), "startup: PHP up 25.3 s after launch", "Windows: no GTK, no portal");
+        let slow = startup_note(25.3, true);
+        assert!(slow.starts_with("startup: PHP up 25.3 s after launch (slow: a desktop portal"));
+        assert!(slow.contains("docs/linux-notes.md"));
+    }
 
     #[test]
     fn the_first_page_opens_once_both_php_and_the_window_are_there_in_either_order() {

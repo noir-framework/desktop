@@ -197,6 +197,21 @@ those systems: a Docker matrix under WSLg (one official image per distro: instal
 the app, run a self-test, screenshots) for every build, and a real desktop (Hyper-V Quick Create Ubuntu, or VirtualBox
 with Ubuntu/Fedora ISOs) once before a release, for the file manager, keyring, Wayland and scaling.
 
+## A start that takes 25 s
+
+`php.log` says how long after launch PHP was up ("startup: PHP up 25.3 s after launch"). About 25 s, every start, is
+the machine's desktop portal, not the app: `xdg-desktop-portal` is installed (or registered on the session bus) but
+never answers. Every GTK 3 application registers on the session bus as it starts (`g_application_register`) and asks
+the portal for its "inhibit" interface, synchronously; with no answer it waits D-Bus's default timeout, 25 s. Checked
+2026-11-30 with a plain Python `Gtk.Application`: 0.0 s normally, 25.1 s with a portal that never answers. Tauri then
+asks the same portal for the colour scheme (up to 5 s) for the window. The fix is the machine's: repair or remove the
+portal (`systemctl --user status xdg-desktop-portal`, `journalctl --user -u xdg-desktop-portal`); any other GTK app
+there (gedit, Firefox) starts as late. Minimal desktops and WSL have shown it. Not done in the app: leaving the session
+bus would also cut screen readers off (AT-SPI).
+
+GitHub's Ubuntu runner has such a portal, so every start there takes about 30 s (the window more than PHP): the Linux
+CI keeps it, as a slow-window start is what found the first-page race (`FIRST_PAGE`).
+
 ## The Linux CI
 
 `.github/workflows/linux.yml` builds `examples/hello`'s `.deb` on GitHub's Ubuntu 24.04 runner, installs it with apt
