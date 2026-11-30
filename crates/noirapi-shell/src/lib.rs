@@ -458,6 +458,12 @@ pub fn run(config: ShellConfig, context: tauri::Context<Wry>) {
             paint(&main, behaviour.page);
             present(&main);
             watch_first_page(app_name.clone());
+            // PHP was ready first (a slow machine builds the window later): its first page now, off the main thread
+            let ready = FIRST_PAGE.lock().unwrap_or_else(PoisonError::into_inner).window();
+            if let Some(started) = ready {
+                let handle = app.handle().clone();
+                thread::spawn(move || open_first_page(&handle, started));
+            }
 
             Ok(())
         })
@@ -883,15 +889,69 @@ fn open_when_ready(handle: &AppHandle, config: &ShellConfig) {
         }
     });
 
-    // the window is built on the main thread while PHP starts here, and goes on screen when the loading page has
-    // painted. First the window itself: on a slow machine it comes after PHP (a GitHub Linux runner without a GPU
-    // built it more than 3 s later, and the window, sent nowhere, stayed on the loading page). At most DRAW_TIMEOUT:
-    // watch_first_page ends the app by then. Then its paint, if PHP was quicker (at most REVEAL_TIMEOUT: the window
-    // is on screen by then anyway)
-    let waiting = Instant::now();
-    while handle.get_webview_window("main").is_none() && waiting.elapsed() < DRAW_TIMEOUT {
-        thread::sleep(Duration::from_millis(10));
+    // the window opens the first page if it is built yet; else the window does once it is (FIRST_PAGE)
+    let ready = FIRST_PAGE.lock().unwrap_or_else(PoisonError::into_inner).php(result);
+    if let Some(started) = ready {
+        open_first_page(handle, started);
     }
+}
+
+/// What PHP's start gave: the window's first URL, or why PHP did not come up.
+type Started = Result<String, StartError>;
+
+/// PHP's start ([`open_when_ready`], on its own thread) and the main window (built in `setup`, on the main thread)
+/// finish in either order; the second of them opens the first page ([`open_first_page`]). No timeout: a window built
+/// long after PHP was ready (a slow machine: a GitHub Linux runner without a GPU took over 3 s) still gets it. With a
+/// timeout the window, sent nowhere, stayed on the loading page for good.
+static FIRST_PAGE: Mutex<Handoff<Started>> = Mutex::new(Handoff::Waiting);
+
+/// Two things that finish in either order, and the result that comes with the first one ([`FIRST_PAGE`]).
+#[derive(Debug, PartialEq, Eq)]
+enum Handoff<T> {
+    Waiting,
+    /// PHP came first, with its result
+    Php(T),
+    /// the window came first
+    Window,
+    Done,
+}
+
+impl<T> Handoff<T> {
+    /// PHP is ready: its result back to use now when the window is there, else kept for the window.
+    fn php(&mut self, result: T) -> Option<T> {
+        match std::mem::replace(self, Self::Done) {
+            Self::Window => Some(result),
+            Self::Waiting => {
+                *self = Self::Php(result);
+                None
+            }
+            done => {
+                *self = done;
+                None
+            }
+        }
+    }
+
+    /// The window is built: PHP's result when PHP came first, else nothing yet (PHP brings it).
+    fn window(&mut self) -> Option<T> {
+        match std::mem::replace(self, Self::Done) {
+            Self::Php(result) => Some(result),
+            Self::Waiting => {
+                *self = Self::Window;
+                None
+            }
+            done => {
+                *self = done;
+                None
+            }
+        }
+    }
+}
+
+/// Sends the main window to the app's first page, or shows PHP's error in it. The window exists by now
+/// ([`FIRST_PAGE`]); it goes on screen when the loading page has painted, so this waits for that if PHP was quicker (at
+/// most [`REVEAL_TIMEOUT`]: the window is on screen by then anyway). Not on the main thread: it waits.
+fn open_first_page(handle: &AppHandle, started: Started) {
     let waiting = Instant::now();
     while !MAIN_ON_SCREEN.load(Ordering::SeqCst) && waiting.elapsed() < REVEAL_TIMEOUT {
         thread::sleep(Duration::from_millis(10));
@@ -900,7 +960,7 @@ fn open_when_ready(handle: &AppHandle, config: &ShellConfig) {
     // in php.log: a window that stays on the loading page shows here whether the shell sent it on (never the URL:
     // on Linux it carries the start's token)
     let painted = if MAIN_ON_SCREEN.load(Ordering::SeqCst) { "painted" } else { "not painted yet" };
-    match result {
+    match started {
         Ok(url) => match (handle.get_webview_window("main"), url.parse()) {
             (Some(window), Ok(url)) => {
                 noirapi_shell_php::embed::note(&format!(
@@ -1026,6 +1086,23 @@ fn show_error(handle: &AppHandle, message: &str, log: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_page_opens_once_both_php_and_the_window_are_there_in_either_order() {
+        // PHP first, the window later (a slow machine): the window takes PHP's result
+        let mut handoff = Handoff::Waiting;
+        assert_eq!(handoff.php("url"), None);
+        assert_eq!(handoff.window(), Some("url"));
+        assert_eq!(handoff, Handoff::Done);
+        assert_eq!(handoff.window(), None, "once");
+
+        // the window first: PHP opens it with its own result
+        let mut handoff = Handoff::Waiting;
+        assert_eq!(handoff.window(), None);
+        assert_eq!(handoff.php("url"), Some("url"));
+        assert_eq!(handoff, Handoff::Done);
+        assert_eq!(handoff.php("again"), None, "once");
+    }
 
     #[test]
     fn the_window_gets_no_speculation_rules_header() {
