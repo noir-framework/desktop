@@ -2028,6 +2028,7 @@ dependencies = [
  "serde_json",
  "tauri",
  "tiny_http",
+ "winreg",
 ]
 
 [[package]]

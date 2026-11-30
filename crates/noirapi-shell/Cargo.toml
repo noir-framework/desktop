@@ -18,5 +18,9 @@ iana-time-zone.workspace = true
 [target.'cfg(not(windows))'.dependencies]
 tiny_http.workspace = true
 
+# Windows: WebView2's policies in the registry (guard.rs)
+[target.'cfg(windows)'.dependencies]
+winreg.workspace = true
+
 [lints]
 workspace = true

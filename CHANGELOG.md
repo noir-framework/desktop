@@ -2,14 +2,23 @@
 
 ## Unreleased
 
-- **Release builds ignore WebView2's developer variables.** `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` with
-  `--remote-debugging-port` opened DevTools in an installed app, and anything on the PC could then drive the
-  signed-in window through that port. A release build now removes every `WEBVIEW2_*` variable from its process before
-  WebView2 starts, and `php.log` names the ones it removed ("webview: a release build ignores …"). Debug builds keep
-  them, and `NOIRAPI_DEVTOOLS_PORT` still opens DevTools there. So a live DevTools check of an app now needs a debug
-  build of it. Not covered: WebView2's policies in the registry, which take an administrator to write. The Windows CI
-  starts the debug and the release build with the variable: the port must open in the first and stay closed in the
-  second. The same CI's self-test step no longer fails when it reads `selftest.log` while PHP holds its write lock.
+- **Release builds keep DevTools closed.** `--remote-debugging-port` opened DevTools in an installed app, and anything
+  on the PC could then drive the signed-in window through that port. The switch reaches WebView2 from the environment
+  (`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`) or from its policies in the registry. A release build now has three layers
+  (`noirapi-shell`'s `guard.rs`):
+  - It removes every `WEBVIEW2_*` variable, and WebKitGTK's `WEBKIT_INSPECTOR_*` on Linux, from its process before
+    the web view starts. `php.log` names the ones it removed ("webview: a release build ignores …").
+  - It refuses to start, with a message naming the key, when a WebView2 policy under
+    `Software\Policies\Microsoft\Edge\WebView2` (HKLM or HKCU) sets `AdditionalBrowserArguments`,
+    `BrowserExecutableFolder` or `UserDataFolder` for its exe, its identifier or every app (`*`).
+  - It ends at once, noting "exit: a debugging port opened" in `php.log`, if a debugging port opens anyway. Chromium
+    writes `DevToolsActivePort` into the profile when its port listens.
+
+  Debug builds keep every switch, and `NOIRAPI_DEVTOOLS_PORT` still opens DevTools there. So a live DevTools check
+  of an app now needs a debug build of it. The Windows CI checks it in real windows. In the debug build, the variable
+  must open the port and write `DevToolsActivePort`. In the release build, the variable must leave the port closed
+  with the app running, and the policy must stop the start at its message box, before PHP. The same CI's self-test
+  step no longer fails when it reads `selftest.log` while PHP holds its write lock.
 - **Release builds keep Tracy in production mode.** The shell sets `NOIRAPI_RELEASE=1` for PHP in release builds,
   before the app's own variables, so an app cannot switch it off. noirapi then keeps dev mode off whatever the app's
   config says. Every request in the window comes from `127.0.0.1`, so a `dev_ips` entry or `dev: true` left in a

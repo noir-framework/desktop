@@ -72,6 +72,9 @@
 //!   windows) kept the process running after the main window had gone.
 
 mod alert;
+// the registry check and the port watch run on Windows only (WebView2); the tests run everywhere
+#[cfg_attr(not(windows), allow(dead_code))]
+mod guard;
 #[cfg(not(windows))]
 mod loopback;
 pub mod webview;
@@ -383,22 +386,8 @@ static REMOTE: OnceLock<Option<RemotePages>> = OnceLock::new();
 /// The windows' title ([`ShellConfig::title`], else `productName`), for document windows too.
 static TITLE: OnceLock<String> = OnceLock::new();
 
-/// The `WEBVIEW2_*` variables a release build removed ([`drop_webview2_overrides`]), for `php.log` once it is open.
+/// The variables a release build removed ([`guard::drop_env`]), for `php.log` once it is open.
 static DROPPED: OnceLock<Vec<String>> = OnceLock::new();
-
-/// A release build removes WebView2's own variables from the process before WebView2 starts
-/// ([`webview::webview2_overrides`]: the debugging port through `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`); returns
-/// their names.
-#[allow(unsafe_code)]
-fn drop_webview2_overrides() -> Vec<String> {
-    let names = webview::webview2_overrides(cfg!(debug_assertions), std::env::vars_os().map(|(name, _)| name));
-    for name in &names {
-        // SAFETY: the first thing run() does, before the shell or Tauri starts a thread, so nothing reads the
-        // environment meanwhile. An app's main() calls run() at once (examples/hello).
-        unsafe { std::env::remove_var(name) };
-    }
-    names.iter().map(|name| name.to_string_lossy().into_owned()).collect()
-}
 
 /// [`ShellConfig::title`] when the app set one, else `productName`.
 fn window_title(config: &ShellConfig, product_name: &str) -> String {
@@ -410,8 +399,18 @@ fn window_title(config: &ShellConfig, product_name: &str) -> String {
 /// starting a thread: a release build removes WebView2's own variables from the environment here.
 pub fn run(config: ShellConfig, context: tauri::Context<Wry>) {
     // first: WebView2 reads them when it starts, and the version check below already loads it
-    let _ = DROPPED.set(drop_webview2_overrides());
+    let _ = DROPPED.set(guard::drop_env());
     let name = context.package_info().name.clone();
+    // WebView2's policies in the registry pass it switches the process cannot take away (guard)
+    #[cfg(windows)]
+    if !cfg!(debug_assertions) {
+        let exe =
+            std::env::current_exe().ok().and_then(|exe| exe.file_name().map(|n| n.to_string_lossy().into_owned()));
+        let refusing = guard::refusing(&guard::policies(), &exe.unwrap_or_default(), &context.config().identifier);
+        if !refusing.is_empty() {
+            alert_and_end(|| alert::policy(&name, &refusing));
+        }
+    }
     // before anything starts: without a WebView2 that reports a version, no window can be built (Tauri's own message
     // for that comes later, without the app's name, and its error would end the app without a word)
     match tauri::webview_version() {
@@ -440,6 +439,16 @@ pub fn run(config: ShellConfig, context: tauri::Context<Wry>) {
             let data = app.path().app_local_data_dir().ok().map(|base| DataDir::new(&base).data());
             let theme = data.as_deref().and_then(webview::ui_theme);
             let title = TITLE.get().cloned().unwrap_or_else(|| app.package_info().name.clone());
+            // whatever opened it, a debugging port ends a release build (guard): WebView2's profile is EBWebView there
+            #[cfg(windows)]
+            if !cfg!(debug_assertions) {
+                if let Ok(base) = app.path().app_local_data_dir() {
+                    guard::watch_port(&base.join("EBWebView"), |file| {
+                        noirapi_shell_php::embed::note(&format!("exit: a debugging port opened ({})", file.display()));
+                        end_now(1);
+                    });
+                }
+            }
             let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title(title)
                 .inner_size(window.width, window.height)

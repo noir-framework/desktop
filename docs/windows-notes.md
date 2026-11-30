@@ -52,7 +52,9 @@ What building and checking the shell on Windows 11 (WebView2, PHP 8.5.13 thread-
 - WebView2's DevTools, in a **debug build** only: `NOIRAPI_DEVTOOLS_PORT=9333`, or
   `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9333` (it replaces the arguments the shell sets, so
   add `--disable-features=…` from `webview::BROWSER_ARGS` when checking the first frame). A release build, an
-  installed app, removes every `WEBVIEW2_*` variable before WebView2 starts (`webview::webview2_overrides`).
+  installed app, removes every `WEBVIEW2_*` variable before WebView2 starts, will not start under WebView2's
+  `AdditionalBrowserArguments`, `BrowserExecutableFolder` or `UserDataFolder` policy, and ends when a debugging
+  port opens anyway (`noirapi-shell`'s `guard.rs`).
   From WSL that port cannot be reached (Windows' loopback is not WSL's), so the DevTools client runs on Windows: a
   PowerShell script with `System.Net.WebSockets.ClientWebSocket` (there is no Python or Node on the Windows side).
   An installed app with the same data folder must be closed first: a second copy cannot start beside it with other
