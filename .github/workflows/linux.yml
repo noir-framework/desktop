@@ -140,7 +140,7 @@ jobs:
             echo "FAIL attachment saved to ~/Downloads ($(ls ~/Downloads | tr '\n' ' '))" >> "$base/selftest.log"
           fi
           if grep -qs '^http' ~/xdg-open.log; then
-            echo "PASS web page handed to the browser (xdg-open $(head -1 ~/xdg-open.log))" >> "$base/selftest.log"
+            echo "PASS web page handed to the browser (xdg-open $(grep -m1 '^http' ~/xdg-open.log))" >> "$base/selftest.log"
           else
             echo "FAIL web page handed to the browser (xdg-open was not called)" >> "$base/selftest.log"
           fi

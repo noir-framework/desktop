@@ -99,6 +99,8 @@ if [ -n "$control" ]; then pass "control: Ctrl+Shift+D opens GTK's inspector in 
 else fail "control: Ctrl+Shift+D opened nothing in a plain GTK window: the app's check proves nothing"; fi
 
 start_app NOIRAPI_SELFTEST=1
+# the self-test page itself, not only PHP's warm-up (on a slow machine the window comes seconds after PHP)
+for _ in $(seq 120); do grep -qs '^DONE 1' "$DATA/selftest.log" && break; sleep 1; done
 main=$(xdotool search --onlyvisible --name '^Noirapi Hello$' | head -1)
 # the self-test page's first file input ("Choose Files") opens the picker; Ctrl+Shift+D in it, then Escape: the picker
 # closing shows the keys reached it, so no inspector means none opens. Up to three tries.
