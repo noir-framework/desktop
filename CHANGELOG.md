@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **A file PHP hands over is sent as one version of it.** The shell took the size and the `ETag` from the path, then
+  opened it again to read. A report written again in between (a second click, another window) got the old
+  `Content-Length` with the new bytes, or a mix of the two. Now one handle gives the size, the tag and the bytes, and
+  a file cut while it is read is a 503, never a short answer. The tag has the modification time to the nanosecond: a
+  file rewritten in the same second with the same size kept its tag, so the window was told its old copy was still
+  good. A 304 goes only to `GET` and `HEAD`, and `If-Range` sends a part only of the version the window already has
+  (the whole new file otherwise), as PDF viewers expect.
 - **When PHP ends the app itself, `php.log` says why.** PHP 8.5 ends the whole process with `_exit` when one request
   goes past its hard memory limit (twice `memory_limit`, so 1 GB at the default 512M) inside one call that grows a
   string, as `serialize()` of a big array does (arrays, objects and most string functions get the usual "Allowed

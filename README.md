@@ -198,7 +198,8 @@ its `PRE_STAGE` such as an npm build, the phar) runs in one too (`build/docker/s
    request is a line in `logs\php.log` (status, method, URI, time, peak memory), with PHP's own errors.
 6. A response with `X-Noirapi-File: <path>` and no body (noirapi's `Response::sendFile()` with config
    `send_file: {header: X-Noirapi-File}`) is answered by the shell from that file, if it is under `data\` or `temp\`:
-   `Range` (206/416), `ETag`/`If-None-Match` (304), PHP's other headers kept.
+   `Range` (206/416) and `If-Range`, `ETag`/`If-None-Match` (304 to a `GET` or `HEAD`), PHP's other headers kept.
+   Headers and bytes come from one open of the file, so a file PHP writes again meanwhile is never sent half old.
 7. An app's own services (`.service(name, |service| …)`, e.g. a connector to another program on the PC) start on
    threads of their own once the warm-up is done. `service.call(request)` runs a request in the app's PHP with
    `X-Noirapi-Shell: <token>`, a token made at each launch that PHP also gets as `getenv('NOIRAPI_SHELL_TOKEN')`, so
