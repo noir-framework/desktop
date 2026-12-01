@@ -609,7 +609,12 @@ impl Prepared {
         if !request.body.is_empty() || request.header("Content-Length").is_some() {
             server.push(("CONTENT_LENGTH".into(), request.body.len().to_string()));
         }
+        // the first Host only: PHP keeps the last of a name, and the shell checked the first (`Request::header`)
+        let mut host_seen = false;
         for (name, value) in &request.headers {
+            if name.eq_ignore_ascii_case("Host") && std::mem::replace(&mut host_seen, true) {
+                continue;
+            }
             if let Some(key) = server_key(name) {
                 server.push((key, value.clone()));
             }
@@ -1181,7 +1186,12 @@ mod tests {
         let request = Request {
             method: "post".into(),
             uri: "/a/b?x=1&y=2".into(),
-            headers: vec![("Content-Type".into(), "application/json".into()), ("Cookie".into(), "s=1".into())],
+            headers: vec![
+                ("Content-Type".into(), "application/json".into()),
+                ("Cookie".into(), "s=1".into()),
+                ("Host".into(), "app.localhost".into()),
+                ("host".into(), "evil.example".into()),
+            ],
             body: b"{}".to_vec(),
         };
         let prepared = Prepared::new(&site, &request).unwrap();
@@ -1198,6 +1208,8 @@ mod tests {
         assert_eq!(get("CONTENT_TYPE"), Some("application/json"));
         assert_eq!(get("HTTP_COOKIE"), Some("s=1"));
         assert_eq!(get("HTTP_CONTENT_TYPE"), None);
+        assert_eq!(get("HTTP_HOST"), Some("app.localhost"));
+        assert_eq!(server.iter().filter(|(k, _)| k == "HTTP_HOST").count(), 1, "a second Host line never reaches PHP");
         assert_eq!(prepared.cookie.as_deref(), Some(c"s=1"));
         assert!(Prepared::new(&site, &Request::get("/nul\0")).is_none());
     }

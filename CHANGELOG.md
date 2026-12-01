@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Two `Host` lines no longer give PHP another host than the one checked.** Linux's loopback gate checked the first
+  `Host` line, and PHP's `$_SERVER['HTTP_HOST']` was the last. A request needs the start's token cookie anyway, so
+  this was not open to a web page, but the gate and PHP disagreed. Two `Host` lines are now a 400, and PHP gets the
+  first `Host` only on every platform.
 - **`php.log` says when a request waited for a free PHP thread.** A request's line had only its own time. With all
   four threads on slow exports, a click waited half a minute and its line still said "12.0 ms". Now a wait of half a
   second or more is on the line: "…, waited 8.3 s for a free thread".

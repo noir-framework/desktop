@@ -9,12 +9,14 @@
 //! page is [`ENTER_PATH`]`?t=<token>`, which sets it as an `HttpOnly`, `SameSite=Lax` cookie and sends the window on.
 //! Not Strict: the first navigation comes from the loading page (another site), and a Strict cookie set on it is not
 //! sent on its redirect. The cookie lives only in the app's own `WebKit` profile anyway.
-//! A request without that cookie gets 403, one for another `Host` (DNS rebinding) 421. PHP never sees the cookie.
+//! A request without that cookie gets 403, one for another `Host` (DNS rebinding) 421, one with two `Host` lines 400
+//! (the gate would check one and PHP see the other). PHP never sees the cookie.
 //! The port is the app's own (from its identifier) when it is free, so the origin, and with it localStorage, stays
 //! the same from one start to the next; otherwise any free port.
 //!
 //! History:
 //! - CREATED 2026-11-28: instead of the custom scheme on Linux (the spike in `WSLg`: cookies, redirects, uploads).
+//! - CHANGES 2026-12-01: two `Host` lines are a 400: the gate checked the first, PHP's `HTTP_HOST` was the last.
 
 use std::sync::Arc;
 use std::thread;
@@ -94,9 +96,13 @@ enum Verdict {
 }
 
 impl Gate {
-    fn check(&self, host: Option<&str>, url: &str, cookie: Option<&str>) -> Verdict {
+    /// `hosts`: every `Host` line of the request (HTTP allows one).
+    fn check(&self, hosts: &[&str], url: &str, cookie: Option<&str>) -> Verdict {
         let refuse = |status: u16, body: String| Verdict::Answer { status, headers: Vec::new(), body };
-        if host != Some(self.host.as_str()) {
+        if hosts.len() > 1 {
+            return refuse(400, "Bad request".to_string());
+        }
+        if hosts != [self.host.as_str()] {
             return refuse(421, "Misdirected request".to_string());
         }
         let (path, query) = url.split_once('?').unwrap_or((url, ""));
@@ -128,8 +134,11 @@ fn serve(handle: &AppHandle<Wry>, gate: &Gate, mut request: tiny_http::Request) 
     let header = |name: &'static str| {
         request.headers().iter().find(|h| h.field.equiv(name)).map(|h| h.value.as_str().to_string())
     };
-    let (host, cookie) = (header("Host"), header("Cookie"));
-    let cookie = match gate.check(host.as_deref(), request.url(), cookie.as_deref()) {
+    let hosts: Vec<String> =
+        request.headers().iter().filter(|h| h.field.equiv("Host")).map(|h| h.value.as_str().to_string()).collect();
+    let cookie = header("Cookie");
+    let hosts: Vec<&str> = hosts.iter().map(String::as_str).collect();
+    let cookie = match gate.check(&hosts, request.url(), cookie.as_deref()) {
         Verdict::Answer { status, headers, body } => {
             let response = Response { status, headers, body: body.into_bytes(), ..Response::default() };
             respond(request, response);
@@ -232,7 +241,7 @@ mod tests {
 
     #[test]
     fn the_entry_sets_the_cookie_and_goes_on() {
-        let host = Some("127.0.0.1:50000");
+        let host: &[&str] = &["127.0.0.1:50000"];
         let Verdict::Answer { status, headers, .. } =
             gate().check(host, "/__noirapi/enter?t=abc123&to=%2Freports%3Fa%3D1", None)
         else {
@@ -254,14 +263,21 @@ mod tests {
 
     #[test]
     fn only_the_window_with_the_token_reaches_php() {
-        let host = Some("127.0.0.1:50000");
+        let host: &[&str] = &["127.0.0.1:50000"];
         assert!(matches!(gate().check(host, "/", None), Verdict::Answer { status: 403, .. }));
         assert!(matches!(gate().check(host, "/", Some("noirapi_shell=nope")), Verdict::Answer { status: 403, .. }));
         assert!(matches!(
-            gate().check(Some("evil.example:50000"), "/", Some("noirapi_shell=abc123")),
+            gate().check(&["evil.example:50000"], "/", Some("noirapi_shell=abc123")),
             Verdict::Answer { status: 421, .. }
         ));
-        assert!(matches!(gate().check(None, "/", Some("noirapi_shell=abc123")), Verdict::Answer { status: 421, .. }));
+        assert!(matches!(gate().check(&[], "/", Some("noirapi_shell=abc123")), Verdict::Answer { status: 421, .. }));
+        assert!(
+            matches!(
+                gate().check(&["127.0.0.1:50000", "evil.example"], "/", Some("noirapi_shell=abc123")),
+                Verdict::Answer { status: 400, .. }
+            ),
+            "two Host lines: the gate would check one, PHP see the other"
+        );
         assert_eq!(
             gate().check(host, "/", Some("PHPSESSID=s1; noirapi_shell=abc123; theme=dark")),
             Verdict::Php { cookie: Some("PHPSESSID=s1; theme=dark".into()) },
