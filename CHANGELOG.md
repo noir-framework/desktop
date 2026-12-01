@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-01)
 
 - **A big answer no longer has to fit in memory twice.** PHP's output was collected in `noirapi.dll` in a buffer
   that doubled as it grew, then copied whole into the shell, and a handed-over file was read whole into memory. Now

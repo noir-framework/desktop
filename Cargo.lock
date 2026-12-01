@@ -1263,7 +1263,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "hello"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "noirapi-shell",
  "tauri",
@@ -2014,14 +2014,14 @@ checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
 name = "noirapi-php"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cc",
 ]
 
 [[package]]
 name = "noirapi-shell"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gtk",
  "iana-time-zone",
@@ -2035,7 +2035,7 @@ dependencies = [
 
 [[package]]
 name = "noirapi-shell-php"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "getrandom 0.3.4",
  "serde_json",
