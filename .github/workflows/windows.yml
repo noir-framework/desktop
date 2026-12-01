@@ -122,6 +122,9 @@ jobs:
               Select-String -Pattern '^test |test result|exit code|panicked'
           }
           cargo test -p noirapi-shell-php --locked --lib
+          # PHP ending the process itself (its hard memory limit): its last words in php.log, the next run told
+          cargo test -p noirapi-shell-php --locked --test last_words
+          if ($LASTEXITCODE -ne 0) { throw "PHP's last words did not reach php.log" }
           if ($failed -gt 0) { throw "the embedded-PHP tests failed in $failed of 20 rounds" }
 
       - name: Build examples/hello (native, unsealed)

@@ -433,6 +433,36 @@ void nsp_response_free(nsp_response *response)
     response->body = NULL;
 }
 
+/*
+ * Points stderr at the shell's log (appended, unbuffered). PHP writes there what it says just before it ends the
+ * process itself, where no log handler runs: "Hard memory limit of … exhausted" (_exit(137), zend_alloc.c, since 8.4.28
+ * and 8.5.13) and a fatal error in an extension's request shutdown (_exit(1), zend_API.c). A Windows app has no
+ * console, so those lines were lost and the window just vanished. path: NUL-terminated, UTF-16 on Windows (any user
+ * name), the system's bytes elsewhere. Called before nsp_startup(). Returns 0, or -1 if the file could not be opened.
+ *
+ * freopen(), not dup2() onto fd 2: in a Windows app without a console the C runtime marks stderr as having no
+ * descriptor, and a stream so marked ignores fd 2. The runtime is the one php8ts.dll uses (both link the UCRT), so
+ * PHP's fprintf(stderr) lands here too.
+ */
+int nsp_stderr_to(const void *path)
+{
+#ifdef PHP_WIN32
+    if (_wfreopen((const wchar_t *) path, L"ab", stderr) == NULL) {
+        return -1;
+    }
+    /* Rust's own panic messages (GetStdHandle) go there too */
+    SetStdHandle(STD_ERROR_HANDLE, (HANDLE) _get_osfhandle(_fileno(stderr)));
+#else
+    if (freopen((const char *) path, "a", stderr) == NULL) {
+        return -1;
+    }
+#endif
+    /* _exit() flushes no stdio buffer: unbuffered, or the last words stay in memory */
+    setvbuf(stderr, NULL, _IONBF, 0);
+
+    return 0;
+}
+
 /* Stops PHP: on the thread that started it, after every other request thread called nsp_thread_end(). */
 void nsp_shutdown(void)
 {

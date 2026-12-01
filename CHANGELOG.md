@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **When PHP ends the app itself, `php.log` says why.** PHP 8.5 ends the whole process with `_exit` when one request
+  goes past its hard memory limit (twice `memory_limit`, so 1 GB at the default 512M) inside one call that grows a
+  string, as `serialize()` of a big array does (arrays, objects and most string functions get the usual "Allowed
+  memory size" fatal instead), or on a fatal error in an extension's request shutdown. It says why on
+  stderr first, and a Windows app has no console: the window vanished and `php.log` just stopped. stderr now goes to
+  `php.log` (`EmbedOptions::stderr_to_log`, on in an app; `noirapi.dll`'s table is version 2). And the next start's
+  log begins with "the previous run ended without stopping PHP …" and that run's last line, whenever a run started
+  PHP and then ended without "PHP stopped" or an "exit: …" note.
 - **Linux: messages the window cannot show are GTK dialogs.** They went only to stderr, so an app started from the
   menu showed nothing at all. Now the exe starts itself again as a GTK dialog (`NOIRAPI_ALERT`) with the app's name
   as its title. The texts name WebKitGTK and the `apt` command that repairs it, not WebView2 and Windows' Settings.

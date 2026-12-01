@@ -11,7 +11,9 @@
 //! - **Environment**: `getenv()` answers `CONFIG`, `NOIRAPI_DATA` and the app's env (its secret) from the shell, before
 //!   the process environment; none of it is put in the process environment or in `$_SERVER` (Tracy's error pages
 //!   print `$_SERVER`).
-//! - **Logs**: PHP's errors and one line per request (status, method, URI, time, peak memory) go to `logs\php.log`.
+//! - **Logs**: PHP's errors and one line per request (status, method, URI, time, peak memory) go to `logs\php.log`;
+//!   so does stderr ([`EmbedOptions::stderr_to_log`]), where PHP says why it ends the process itself. A run that ended
+//!   without stopping PHP is named in the next run's log.
 //! - **Once per process**: PHP cannot be started a second time in the same process.
 //!
 //! The exe imports nothing of PHP. [`Php::start`] makes `php\` the DLL search folder (the extensions' DLLs are there),
@@ -29,6 +31,9 @@
 //! - CHANGES 2026-11-28: PHP is reached through `noirapi.dll`'s table (`ffi::load`) instead of being linked into the
 //!   exe, so it is loaded only after the integrity check; `noirapi.dll` next to the exe, `php8ts.dll` preloaded from
 //!   `php\`.
+//! - CHANGES 2026-12-01: stderr into `php.log`, and a note when the previous run ended without stopping PHP: PHP 8.5
+//!   ends the process itself on its hard memory limit and on a fatal error in an extension's request shutdown, and the
+//!   window vanished with nothing in the log.
 
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
@@ -111,6 +116,10 @@ pub struct EmbedOptions {
     /// the process's working directory while PHP runs (PHP's `getcwd()`, relative paths): the writable root, as it was
     /// for `php -S`; `None` leaves it
     pub cwd: Option<PathBuf>,
+    /// stderr (the process's, PHP's and the shell's) appended to `php.log`: PHP writes there just before it ends the
+    /// process itself ("Hard memory limit of … exhausted", `_exit`), and a Windows app has no console to show it.
+    /// On in an app; a test process keeps its own stderr.
+    pub stderr_to_log: bool,
 }
 
 impl EmbedOptions {
@@ -147,6 +156,7 @@ impl EmbedOptions {
             start_timeout: Duration::from_secs(20),
             file_roots,
             cwd,
+            stderr_to_log: true,
         }
     }
 
@@ -353,6 +363,12 @@ impl Php {
             ffi::preload(library).map_err(fail)?;
         }
         let api = ffi::load(&options.bridge).map_err(fail)?;
+        // before PHP starts, so what it prints while starting is kept too; the app runs without it if it fails
+        if options.stderr_to_log
+            && let Err(e) = ffi::stderr_to(api, &log_file)
+        {
+            log(&format!("stderr stays where it was: {e}"));
+        }
         // before PHP starts: a thread-safe PHP takes each thread's working directory from the process's
         if let Some(dir) = &options.cwd {
             std::env::set_current_dir(dir).map_err(|e| fail(format!("working directory {}: {e}", dir.display())))?;
@@ -626,16 +642,41 @@ fn cstrings(texts: &[String]) -> Result<Vec<CString>, String> {
     texts.iter().map(|text| cstring(text)).collect()
 }
 
-/// Opens `logs\php.log` for this run, keeping the previous run's next to it.
+/// Opens `logs\php.log` for this run, keeping the previous run's next to it; if that run ended without stopping PHP
+/// ([`ended_abruptly`]), the new log says so first.
 fn open_log(data: &DataDir, file: &Path) -> std::io::Result<()> {
     fs::create_dir_all(data.logs())?;
+    let mut previous_end = None;
     if file.exists() {
-        let _ = fs::rename(file, data.logs().join("php.previous.log"));
+        let previous = data.logs().join("php.previous.log");
+        if fs::rename(file, &previous).is_ok() {
+            previous_end = fs::read(&previous).ok().and_then(|text| ended_abruptly(&String::from_utf8_lossy(&text)));
+        }
     }
     let handle = OpenOptions::new().create(true).append(true).open(file)?;
     let _ = LOG.set(Mutex::new(handle));
+    if let Some(last) = previous_end {
+        log(&format!(
+            "the previous run ended without stopping PHP (a crash, or the process was ended): see php.previous.log; \
+             its last line: {last}"
+        ));
+    }
 
     Ok(())
+}
+
+/// A run's `php.log`: `Some(its last line)` if PHP started and the run then ended without a word of it, neither
+/// [`Php`]'s "PHP stopped" nor one of the shell's "exit: …" notes. That is a crash, PHP's own `_exit` (its last words
+/// are the line, from stderr), or the process killed from outside.
+fn ended_abruptly(log: &str) -> Option<String> {
+    let started = log.lines().any(|line| line.contains("] PHP started:"));
+    let ended = log.lines().any(|line| line.ends_with("] PHP stopped") || line.contains("] exit: "));
+    if !started || ended {
+        return None;
+    }
+    let last = log.lines().rev().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
+
+    Some(last.chars().take(300).collect())
 }
 
 /// One line in `php.log`, with the time of day (UTC).
@@ -692,7 +733,7 @@ mod ffi {
     type LogFn = extern "C" fn(*const c_char, usize);
 
     /// The version of [`Api`] this shell speaks: `crates/noirapi-php`'s `ABI`.
-    const ABI: u32 = 1;
+    const ABI: u32 = 2;
 
     /// The table `noirapi_php_open()` returns: `crates/noirapi-php`'s `Api`, field for field (the structs as `sapi.c`
     /// declares them).
@@ -706,6 +747,7 @@ mod ffi {
         handle: unsafe extern "C" fn(*const RawRequest, *mut RawResponse) -> c_int,
         response_free: unsafe extern "C" fn(*mut RawResponse),
         shutdown: unsafe extern "C" fn(),
+        stderr_to: unsafe extern "C" fn(*const c_void) -> c_int,
     }
 
     type Open = unsafe extern "C" fn() -> *const Api;
@@ -863,6 +905,26 @@ mod ffi {
         }
     }
 
+    /// stderr appended to `file` (sapi.c's `nsp_stderr_to`).
+    pub fn stderr_to(api: &Api, file: &Path) -> Result<(), String> {
+        #[cfg(windows)]
+        let path: Vec<u16> = {
+            use std::os::windows::ffi::OsStrExt as _;
+            file.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
+        };
+        #[cfg(not(windows))]
+        let path = {
+            use std::os::unix::ffi::OsStrExt as _;
+            CString::new(file.as_os_str().as_bytes()).map_err(|_| format!("{}: a NUL byte", file.display()))?
+        };
+        // SAFETY: a NUL-terminated path in the form sapi.c reads (UTF-16 on Windows), alive for the call; it is not kept
+        if unsafe { (api.stderr_to)(path.as_ptr().cast()) } != 0 {
+            return Err(format!("{} could not be opened", file.display()));
+        }
+
+        Ok(())
+    }
+
     pub fn thread_start(api: &Api) {
         // SAFETY: called once at the start of each request thread except the one that started PHP
         unsafe { (api.thread_start)() }
@@ -979,6 +1041,28 @@ mod tests {
         assert_eq!(server_key("content-length"), None);
         assert_eq!(server_key("Proxy"), None, "httpoxy");
         assert_eq!(server_key("bad name"), None);
+    }
+
+    #[test]
+    fn a_run_that_ended_without_stopping_php_is_told_by_its_log() {
+        let started = "[10:00:00] PHP started: 4 request thread(s)\n[10:00:01] 200 GET / 3.1 ms, peak 2.0 MB\n";
+        let died = format!(
+            "{started}Hard memory limit of 1073741824 bytes exhausted (tried to allocate 5) in x.php on line 3\n\n"
+        );
+        assert_eq!(
+            ended_abruptly(&died).as_deref(),
+            Some("Hard memory limit of 1073741824 bytes exhausted (tried to allocate 5) in x.php on line 3")
+        );
+        assert_eq!(ended_abruptly(started).as_deref(), Some("[10:00:01] 200 GET / 3.1 ms, peak 2.0 MB"), "killed");
+        assert_eq!(ended_abruptly(&format!("{started}[10:05:00] exit: the main window closed\n")), None);
+        assert_eq!(ended_abruptly(&format!("{started}[10:05:00] PHP stopping\n[10:05:00] PHP stopped\n")), None);
+        assert_eq!(
+            ended_abruptly(&format!("{started}[10:05:03] exit: PHP did not stop in time; ending the process\n")),
+            None,
+            "the shell ended it on purpose"
+        );
+        assert_eq!(ended_abruptly("[10:00:00] guard: …\n"), None, "PHP never started: that run said why itself");
+        assert_eq!(ended_abruptly(&format!("{started}{}\n", "é".repeat(400))).map(|l| l.chars().count()), Some(300));
     }
 
     #[test]

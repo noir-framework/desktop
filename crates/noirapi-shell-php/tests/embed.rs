@@ -162,6 +162,8 @@ fn fixture() -> &'static Fixture {
         options.preload = Vec::new();
         options.bridge = bridge();
         options.extension_dir = None;
+        // the test harness keeps its stderr (tests/last_words.rs checks the redirect, in a process of its own)
+        options.stderr_to_log = false;
         options.script = script;
         options.docroot = root.join("htdocs");
         // Linux: PHP's timeout is a process-wide signal; the test process has many threads
