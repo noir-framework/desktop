@@ -11,7 +11,8 @@
 //! - **Environment**: `getenv()` answers `CONFIG`, `NOIRAPI_DATA` and the app's env (its secret) from the shell, before
 //!   the process environment; none of it is put in the process environment or in `$_SERVER` (Tracy's error pages
 //!   print `$_SERVER`).
-//! - **Logs**: PHP's errors and one line per request (status, method, URI, time, peak memory) go to `logs\php.log`;
+//! - **Logs**: PHP's errors and one line per request (status, method, URI, time, peak memory, and the wait for a free
+//!   thread when it was long, [`WAIT_WORTH_NOTING`]) go to `logs\php.log`;
 //!   so does stderr ([`EmbedOptions::stderr_to_log`]), where PHP says why it ends the process itself. A run that ended
 //!   without stopping PHP is named in the next run's log.
 //! - **Once per process**: PHP cannot be started a second time in the same process.
@@ -34,8 +35,11 @@
 //! - CHANGES 2026-12-01: stderr into `php.log`, and a note when the previous run ended without stopping PHP: PHP 8.5
 //!   ends the process itself on its hard memory limit and on a fatal error in an extension's request shutdown, and the
 //!   window vanished with nothing in the log.
+//! - CHANGES 2026-12-01: a request's line says how long it waited for a free thread: with every thread on a slow
+//!   export, a click waited half a minute while its line said "12.0 ms".
 
 use std::ffi::CString;
+use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -71,6 +75,9 @@ const PHP_FILE: &str = if cfg!(windows) {
 } else {
     "libphp.so"
 };
+
+/// A wait for a free request thread this long goes on the request's line in `php.log`.
+const WAIT_WORTH_NOTING: Duration = Duration::from_millis(500);
 
 /// The stack of a request thread: PHP checks the real stack size, and Rust's 2 MB default is small for a framework.
 const THREAD_STACK: usize = 16 * 1024 * 1024;
@@ -307,6 +314,8 @@ struct Job {
     reply: Reply,
     /// a service's request ([`crate::service`]): in `php.log` only when it fails
     quiet: bool,
+    /// when it was queued: the wait for a free thread is not the request's own time
+    queued: Instant,
 }
 
 /// What every request needs from the options, shared by the threads.
@@ -446,7 +455,7 @@ impl Php {
     /// stopped). A [`crate::service::SHELL_HEADER`] in it is taken out: only the shell's services send that.
     pub fn submit(&self, mut request: Request, reply: impl FnOnce(Response) + Send + 'static) {
         request.headers.retain(|(name, _)| !crate::service::is_shell_header(name));
-        self.queue(Job { request, reply: Box::new(reply), quiet: false });
+        self.queue(Job { request, reply: Box::new(reply), quiet: false, queued: Instant::now() });
     }
 
     /// A service's request, with its [`crate::service::SHELL_HEADER`], waited for; in `php.log` only when it fails.
@@ -455,7 +464,7 @@ impl Php {
         let reply = move |response| {
             let _ = tx.send(response);
         };
-        self.queue(Job { request, reply: Box::new(reply), quiet: true });
+        self.queue(Job { request, reply: Box::new(reply), quiet: true, queued: Instant::now() });
         rx.recv().unwrap_or_else(|_| Response::text(500, "PHP did not answer."))
     }
 
@@ -512,18 +521,29 @@ fn serve(api: &ffi::Api, queue: &Mutex<mpsc::Receiver<Job>>, site: &Site) {
         let started = Instant::now();
         let response = hand_over(run(api, site, &job.request), &job.request, site);
         if !job.quiet || response.status >= 400 {
-            log(&format!(
-                "{} {} {}{} {:.1} ms, peak {:.1} MB",
-                response.status,
-                job.request.method,
-                job.request.uri,
-                if job.quiet { " (service)" } else { "" },
-                started.elapsed().as_secs_f64() * 1000.0,
-                mb(response.peak_memory),
-            ));
+            log(&request_line(&job, &response, started.elapsed(), started - job.queued));
         }
         (job.reply)(response);
     }
+}
+
+/// A request's line in `php.log`: status, method, URI, its own time, peak memory, and the wait before a thread took
+/// it, when that was [`WAIT_WORTH_NOTING`].
+fn request_line(job: &Job, response: &Response, ran: Duration, waited: Duration) -> String {
+    let mut line = format!(
+        "{} {} {}{} {:.1} ms, peak {:.1} MB",
+        response.status,
+        job.request.method,
+        job.request.uri,
+        if job.quiet { " (service)" } else { "" },
+        ran.as_secs_f64() * 1000.0,
+        mb(response.peak_memory),
+    );
+    if waited >= WAIT_WORTH_NOTING {
+        let _ = write!(line, ", waited {:.1} s for a free thread", waited.as_secs_f64());
+    }
+
+    line
 }
 
 #[allow(clippy::cast_precision_loss)] // megabytes for a log line
@@ -1063,6 +1083,22 @@ mod tests {
         );
         assert_eq!(ended_abruptly("[10:00:00] guard: …\n"), None, "PHP never started: that run said why itself");
         assert_eq!(ended_abruptly(&format!("{started}{}\n", "é".repeat(400))).map(|l| l.chars().count()), Some(300));
+    }
+
+    #[test]
+    fn a_long_wait_for_a_thread_is_on_the_requests_line() {
+        let job =
+            Job { request: Request::get("/export"), reply: Box::new(|_| {}), quiet: false, queued: Instant::now() };
+        let response = Response { status: 200, peak_memory: 2 * 1_048_576, ..Response::default() };
+        let ran = Duration::from_millis(12);
+        assert_eq!(
+            request_line(&job, &response, ran, Duration::from_millis(40)),
+            "200 GET /export 12.0 ms, peak 2.0 MB"
+        );
+        assert_eq!(
+            request_line(&job, &response, ran, Duration::from_millis(8_340)),
+            "200 GET /export 12.0 ms, peak 2.0 MB, waited 8.3 s for a free thread"
+        );
     }
 
     #[test]

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **`php.log` says when a request waited for a free PHP thread.** A request's line had only its own time. With all
+  four threads on slow exports, a click waited half a minute and its line still said "12.0 ms". Now a wait of half a
+  second or more is on the line: "…, waited 8.3 s for a free thread".
 - **A file PHP hands over is sent as one version of it.** The shell took the size and the `ETag` from the path, then
   opened it again to read. A report written again in between (a second click, another window) got the old
   `Content-Length` with the new bytes, or a mix of the two. Now one handle gives the size, the tag and the bytes, and

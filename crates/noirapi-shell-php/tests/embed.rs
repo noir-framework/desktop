@@ -137,6 +137,10 @@ switch ($path) {
             'sha256' => is_uploaded_file($f['tmp_name']) ? hash_file('sha256', $f['tmp_name']) : null,
         ], array_values($files)), JSON_UNESCAPED_UNICODE);
         break;
+    case '/probe/sleep':
+        usleep((int) $_GET['ms'] * 1000);
+        echo 'slept';
+        break;
     case '/probe/log':
         error_log('probe says hello');
         echo 'logged';
@@ -323,6 +327,28 @@ fn errors_and_exit_end_only_the_request() {
     assert!(log.contains("probe says hello"), "{log}");
     assert!(log.contains("Call to undefined function undefined_function()"), "{log}");
     assert!(log.contains("200 GET /probe/log"), "one line per request: {log}");
+}
+
+#[test]
+fn a_request_that_waited_for_a_thread_says_so_in_the_log() {
+    let fixture = fixture();
+    // every thread busy (one on Linux's NTS PHP, four on Windows): the next request waits for them
+    let (done, slow) = mpsc::channel();
+    for _ in 0..fixture.php.threads() {
+        let done = done.clone();
+        fixture.php.submit(Request::get("/probe/sleep?ms=800"), move |response| {
+            let _ = done.send(response);
+        });
+    }
+    let quick = call(Request::get("/probe/sleep?ms=0&waited=1"));
+    assert_eq!(text(&quick), "slept");
+    for _ in 0..fixture.php.threads() {
+        assert_eq!(text(&slow.recv().unwrap()), "slept");
+    }
+
+    let log = fs::read_to_string(fixture.root.join("data/logs/php.log")).unwrap();
+    let line = log.lines().find(|line| line.contains("GET /probe/sleep?ms=0&waited=1")).unwrap();
+    assert!(line.contains(" s for a free thread"), "{line}");
 }
 
 #[test]
