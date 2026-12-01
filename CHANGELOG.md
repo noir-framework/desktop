@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Linux: messages the window cannot show are GTK dialogs.** They went only to stderr, so an app started from the
+  menu showed nothing at all. Now the exe starts itself again as a GTK dialog (`NOIRAPI_ALERT`) with the app's name
+  as its title. The texts name WebKitGTK and the `apt` command that repairs it, not WebView2 and Windows' Settings.
+  WebKitGTK used to end the app without a word when it could not start its processes; the shell now checks them
+  before building the window and shows the "missing or damaged" dialog instead. The Linux CI shows both dialogs and
+  breaks WebKitGTK's page process on purpose.
 - **`php.log` tells how long a start took**: "startup: PHP up 0.8 s after launch", and the first page's line has its
   time too. On Linux a start of 20 s or more names the usual cause: a desktop portal that is installed but never
   answers holds every GTK 3 application about 25 s (D-Bus's default timeout), ours as any other. A plain

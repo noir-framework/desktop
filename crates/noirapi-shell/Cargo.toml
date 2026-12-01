@@ -18,6 +18,10 @@ iana-time-zone.workspace = true
 [target.'cfg(not(windows))'.dependencies]
 tiny_http.workspace = true
 
+# Linux: the message box as a GTK dialog (alert.rs)
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk.workspace = true
+
 # Windows: WebView2's policies in the registry (guard.rs)
 [target.'cfg(windows)'.dependencies]
 winreg.workspace = true

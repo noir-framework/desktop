@@ -26,6 +26,8 @@ cc = "1.11.3"
 sha2 = "0.10.9"
 # Linux: the app's pages over HTTP on loopback (noirapi-shell loopback.rs)
 tiny_http = "0.12"
+# Linux: the message box (noirapi-shell alert.rs); the version tauri already uses
+gtk = "0.18"
 # Windows: WebView2's policies in the registry (noirapi-shell guard.rs); already in the tree through tauri-build
 winreg = "0.56"
 # Windows: WebView2's listening ports (noirapi-shell guard.rs); already in the tree through winreg

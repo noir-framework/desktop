@@ -202,6 +202,21 @@ those systems: a Docker matrix under WSLg (one official image per distro: instal
 the app, run a self-test, screenshots) for every build, and a real desktop (Hyper-V Quick Create Ubuntu, or VirtualBox
 with Ubuntu/Fedora ISOs) once before a release, for the file manager, keyring, Wayland and scaling.
 
+## Messages the window cannot show
+
+What Windows shows in its own message box (`alert.rs`: the web view missing or damaged, the window not built or not
+drawn) is a GTK dialog on Linux, titled with the app's name, its text selectable so the `apt` command in it can be
+copied. The exe starts itself again with `NOIRAPI_ALERT` (JSON: title, text, whether there is a Cancel button) and
+waits: a message can come from any thread, at a moment when the app's own GTK is not usable. The text goes to stderr
+as well; without a display the dialog process ends with 2 and only stderr has it.
+
+WebKitGTK ends the whole app at once (`g_error`, a trap, exit 133) when it cannot start its page or network process,
+so before building the window the shell checks that both are there and can run (`webview::WEBKIT_HELPER_DIRS`:
+Debian/Ubuntu, Fedora/openSUSE, Arch; an unknown layout is left to WebKit). Checked 2026-11-30 with
+`WebKitWebProcess` made unrunnable: before, the app died with "Unable to spawn a new child process"; now the
+"WebKitGTK is missing or damaged" dialog names the file and the `apt install --reinstall` command, PHP never starts,
+and the app ends after OK. The Linux CI does the same.
+
 ## A start that takes 25 s
 
 `php.log` says how long after launch PHP was up ("startup: PHP up 25.3 s after launch"). About 25 s, every start, is
@@ -232,6 +247,5 @@ check on the app's picker presses Escape after it: the picker closing shows the 
 
 - Compile on Ubuntu 22.04 (both images) for the widest reach; .rpm and AppImage from the same build.
 - The Docker test matrix (Ubuntu 22.04/24.04, Debian 12/13, Fedora, Rocky 10, Arch): install, start, self-test.
-- Message boxes as GTK dialogs (`alert.rs`).
 - One check on a real desktop (Hyper-V or VirtualBox Ubuntu) before the first release: file manager, Wayland,
   scaling.

@@ -422,6 +422,11 @@ fn window_title(config: &ShellConfig, product_name: &str) -> String {
 /// message box instead when WebView2 cannot show the window ([`alert`]). Call it first thing in `main()`, before
 /// starting a thread: a release build removes WebView2's own variables from the environment here.
 pub fn run(config: ShellConfig, context: tauri::Context<Wry>) {
+    // Linux: this process may be the app's own message box, started by alert::show
+    #[cfg(target_os = "linux")]
+    if let Some(code) = alert::run_if_asked() {
+        std::process::exit(code);
+    }
     let _ = LAUNCHED.set(Instant::now());
     // first: WebView2 reads them when it starts, and the version check below already loads it
     let _ = DROPPED.set(guard::drop_env());
@@ -442,6 +447,11 @@ pub fn run(config: ShellConfig, context: tauri::Context<Wry>) {
         Ok(version) if !version.trim().is_empty() => {}
         Ok(_) => alert_and_end(|| alert::no_webview(&name, "no version")),
         Err(e) => alert_and_end(|| alert::no_webview(&name, &e.to_string())),
+    }
+    // Linux: WebKitGTK ends the app without a word (g_error) when it cannot start its processes: look first
+    #[cfg(target_os = "linux")]
+    if let Some(problem) = webview::webkit_helpers_problem_here() {
+        alert_and_end(|| alert::no_webview(&name, &problem));
     }
 
     let _ = REMOTE.set(config.remote.clone());
