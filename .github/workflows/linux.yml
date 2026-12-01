@@ -29,7 +29,8 @@ concurrency:
 
 env:
   # the extensions the self-test uses, as the Windows workflow's EXTENSIONS
-  EXTENSIONS: openssl curl pdo_sqlite sqlite3 mbstring fileinfo sodium zip gd intl
+  # sodium is not listed: build-linux.sh adds it for every app (build/scripts/extensions.sh)
+  EXTENSIONS: openssl curl pdo_sqlite sqlite3 mbstring fileinfo zip gd intl
   # as build/scripts/build-linux.sh
   PHP_IMAGE: noirapi-desktop-php-linux:8.5.13-ts
   TAURI_IMAGE: noirapi-desktop-tauri-linux:2.12.6

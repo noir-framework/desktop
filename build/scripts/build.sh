@@ -42,6 +42,9 @@ REBUILD=${2:-}
 ENV_PUBLISHER=${PUBLISHER:-}
 ENV_COPYRIGHT=${COPYRIGHT:-}
 source "$DESKTOP/desktop.conf"
+# shellcheck source=extensions.sh
+source "$(dirname "${BASH_SOURCE[0]}")/extensions.sh"
+PHP_EXTENSIONS=$(with_baseline_extensions ${PHP_EXTENSIONS:-})
 # the build's test- containers carry the app's name (limits.sh)
 LIMITS_PROJECT=${BIN_NAME:-app}
 PUBLISHER=${ENV_PUBLISHER:-${PUBLISHER:-}}

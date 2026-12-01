@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Every app gets sodium.** The build adds PHP's `sodium` extension (libsodium: signatures, sealed boxes, password
+  hashing) to whatever an app's `PHP_EXTENSIONS` lists (`build/scripts/extensions.sh`, read by `build.sh`,
+  `build-linux.sh`, `build-macos.sh` and CI), so a signed licence or lease can be checked in any app on the shell.
+  On Windows that is `php_sodium.dll` and `libsodium.dll`, both in the integrity list. CI no longer lists it, and the
+  self-test fails a build without it.
+
 ## 0.2.0 (2026-12-01)
 
 - **A big answer no longer has to fit in memory twice.** PHP's output was collected in `noirapi.dll` in a buffer
