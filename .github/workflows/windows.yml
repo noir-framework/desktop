@@ -34,7 +34,8 @@ env:
   PHP_VERSION: 8.5.13 # as build/docker/php.Dockerfile and tauri.Dockerfile
   PHP_DEVEL_SHA256: 771a2834aaa0ba1fd1385c7bc6df3c2873a294c0838e99a553f43208769ea744
   # the extensions the self-test uses, with the DLLs php-pick.sh adds for them
-  EXTENSIONS: openssl curl pdo_sqlite sqlite3 mbstring fileinfo sodium zip gd intl
+  # sodium is not listed: every app gets it (build/scripts/extensions.sh), and the self-test fails without it
+  EXTENSIONS: openssl curl pdo_sqlite sqlite3 mbstring fileinfo zip gd intl
   CARGO_TERM_COLOR: always
 
 jobs:
@@ -48,6 +49,8 @@ jobs:
         run: |
           docker build -q -t php-win -f build/docker/php.Dockerfile build/docker
           mkdir -p examples/hello/build/php-win
+          source build/scripts/extensions.sh
+          EXTENSIONS=$(with_baseline_extensions $EXTENSIONS)
           docker run --rm -e EXTENSIONS="$EXTENSIONS" -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
             -v "$PWD/examples/hello/build/php-win:/out" php-win
           (cd build/ca && sha256sum -c --quiet cacert.pem.sha256)

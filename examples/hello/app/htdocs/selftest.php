@@ -110,6 +110,10 @@ function extensions(string $temp): array
             $results[$name] = [false, $e->getMessage()];
         }
     }
+    // every app gets sodium, whatever its desktop.conf lists (build/scripts/extensions.sh)
+    if (! extension_loaded('sodium')) {
+        $results['sodium'] = [false, 'not loaded: the build adds it to every app'];
+    }
 
     return $results;
 }
