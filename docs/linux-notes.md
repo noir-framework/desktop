@@ -243,6 +243,8 @@ check on the app's picker presses Escape after it: the picker closing shows the 
 
 ## Still to do for a Linux release
 
+- The shared process state in [php-threads.md](php-threads.md#shared-state-to-fix-before-a-linux-or-macos-release):
+  `umask()`, `setlocale()`, `opcache_reset()`, and `_exit` when PHP does not stop in time.
 - An https call from PHP on each distribution of the test matrix (the CA bundle above).
 
 - Compile on Ubuntu 22.04 (both images) for the widest reach; .rpm and AppImage from the same build.
