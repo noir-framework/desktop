@@ -64,7 +64,7 @@ Its `Cargo.toml` takes `noirapi-shell = { path = "../../../noirapi-desktop/crate
   php\license.txt                 PHP's licence; checked
   php\cacert.pem                  the CA bundle PHP's curl checks https servers with (build/ca); checked
   php\<lib>.dll                   the DLLs the extensions load (libsqlite3, libssl-3-x64, …); checked
-  php\ext\php_<name>.dll          desktop.conf's PHP_EXTENSIONS, every one loaded; checked
+  php\ext\php_<name>.dll          desktop.conf's PHP_EXTENSIONS and sodium (every app), every one loaded; checked
   uninstall.exe                   written by the installer
 ```
 

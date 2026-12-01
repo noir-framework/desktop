@@ -38,6 +38,9 @@ COPYRIGHT=${ENV_COPYRIGHT:-${COPYRIGHT:-}}
 if [ "$ENV_EXTENSIONS" != unset ]; then
     PHP_EXTENSIONS=$ENV_EXTENSIONS
 fi
+# shellcheck source=extensions.sh
+source "$(dirname "${BASH_SOURCE[0]}")/extensions.sh"
+PHP_EXTENSIONS=$(with_baseline_extensions ${PHP_EXTENSIONS:-})
 if [ -z "$PUBLISHER" ]; then
     echo "no publisher: set PUBLISHER in $DESKTOP/desktop.conf or in the environment" >&2
     exit 1
