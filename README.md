@@ -255,6 +255,13 @@ or `auto` (anything else counts as auto, which follows Windows). The window them
 Not covered yet: mouse side buttons and Alt+Left still go back. If the touchpad swipe still navigates on some PC, the
 fallback is adding `OverscrollHistoryNavigation` to the disabled features in `webview::BROWSER_ARGS`.
 
+## Signing in to the app's backend
+
+In the system browser, not the app's window, one of two ways the app chooses: the authorization code with PKCE and a
+loopback redirect (PHP answers with `X-Noirapi-Sign-In` and `X-Noirapi-Sign-In-Return`; the shell listens on
+`127.0.0.1`, opens the browser and sends the window back with the code), or the device code, which needs nothing of
+the shell: [docs/desktop-sign-in.md](docs/desktop-sign-in.md).
+
 ## Linux (in progress)
 
 The shell builds and runs on Linux (WebKitGTK), checked in WSL2/WSLg. There the window reaches PHP over plain HTTP on

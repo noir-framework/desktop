@@ -77,6 +77,7 @@ mod alert;
 mod guard;
 #[cfg(not(windows))]
 mod loopback;
+mod signin;
 pub mod webview;
 
 use std::borrow::Cow;
@@ -606,7 +607,26 @@ fn serve(handle: &AppHandle, webview: &str, request: http::Request<Vec<u8>>, res
         responder.respond(to_http(Response::text(503, "The app is starting.")));
         return;
     };
-    php.submit(from_http(request), move |response| responder.respond(to_http(response)));
+    let (handle, label) = (handle.clone(), webview.to_string());
+    php.submit(from_http(request), move |mut response| {
+        sign_in(&handle, &label, &mut response);
+        responder.respond(to_http(response));
+    });
+}
+
+/// A sign-in in the browser that PHP asked for ([`signin`]): started for the window `label`; a request it cannot
+/// start is a 500, and why goes to `php.log`.
+fn sign_in(handle: &AppHandle, label: &str, response: &mut Response) {
+    match signin::take(response, cfg!(debug_assertions)) {
+        None => {}
+        Some(Ok(start)) => {
+            if let Err(e) = signin::begin(handle, label, start) {
+                noirapi_shell_php::embed::note(&format!("sign-in: {e}"));
+                *response = Response::text(500, &format!("The app's sign-in could not start: {e}"));
+            }
+        }
+        Some(Err(why)) => noirapi_shell_php::embed::note(&format!("sign-in: {why}")),
+    }
 }
 
 /// What the window sent, for PHP: the method, the path and query (the scheme and host are the app's own), the

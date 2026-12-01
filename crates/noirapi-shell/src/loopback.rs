@@ -169,7 +169,11 @@ fn serve(handle: &AppHandle<Wry>, gate: &Gate, mut request: tiny_http::Request) 
     let to_php =
         Request { method: request.method().as_str().to_string(), uri: request.url().to_string(), headers, body };
 
-    php.submit(to_php, move |response| respond(request, response));
+    let handle = handle.clone();
+    php.submit(to_php, move |mut response| {
+        crate::sign_in(&handle, "main", &mut response);
+        respond(request, response);
+    });
 }
 
 /// PHP's (or the shell's) answer, as HTTP; a header that is not valid HTTP is left out, and so are the ones the
