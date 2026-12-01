@@ -11,7 +11,8 @@
 #   app/       APP_ROOT's STAGE_PATHS; with a composer.json, a production vendor/ (composer install --no-dev
 #              --classmap-authoritative); htdocs/router.php (build/templates/router.php); the desktop config;
 #              prebuilt/ (noirapi prebuild) when the app is on noirapi/framework
-#   app.phar   all of it (build-phar.php; no phar signature: the shell checks the file's SHA-256 at launch)
+#   app.phar   all of it (build-phar.php; no phar signature: the shell checks the file's SHA-256 at launch), once
+#              shared-state-check.php has found no putenv() and no persistent connection in the app's own code
 #   build-id   compiled into the shell: temp\ is emptied when it changes
 #
 # noirapi/framework normally comes from Packagist. While the framework is changed alongside the app it may come from a
@@ -132,6 +133,10 @@ if [ -f "$CONSOLE" ]; then
     # the framework's own caches of this run (config cache, logs) go to the scratch dir, not into the archive
     NOIRAPI_ROOT="$OUT" NOIRAPI_DATA="$SCRATCH" "$PHP_BIN" "$CONSOLE" prebuild "$CONFIG_NAME"
 fi
+
+echo "== shared state"
+# the app runs on several PHP threads of one process: no putenv(), no persistent connections in its own code
+"$PHP_BIN" "$SHELL_REPO/build/scripts/shared-state-check.php" "$OUT"
 
 echo "== app.phar"
 "$PHP_BIN" -d phar.readonly=0 -d phar.require_hash=0 "$SHELL_REPO/build/scripts/build-phar.php" "$OUT" "$DESKTOP/build/app.phar"

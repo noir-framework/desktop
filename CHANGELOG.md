@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **No `putenv()` and no persistent connections in an app.** The app runs on several PHP threads of one process:
+  `putenv()` changes the environment under every request at once (and races the GUI's threads on Linux and macOS),
+  and a persistent connection outlives its request, so one stopped by `max_execution_time` mid-command leaves its
+  reply for the thread's next request. `stage-app.sh` now runs `shared-state-check.php`, which fails the build on
+  `putenv()`, `pfsockopen()`, `*_pconnect()`, `->pconnect()`, `PDO::ATTR_PERSISTENT` or `STREAM_CLIENT_PERSISTENT`
+  in the app's own code (PHP's tokens, so comments and strings do not count) and lists them in `vendor/`. At run
+  time those functions are disabled and `mysqli`, `pgsql` and `odbc` refuse persistent connections. An app that sets
+  `disable_functions` itself keeps these names in its list. See `docs/php-threads.md`.
 - **Two `Host` lines no longer give PHP another host than the one checked.** Linux's loopback gate checked the first
   `Host` line, and PHP's `$_SERVER['HTTP_HOST']` was the last. A request needs the start's token cookie anyway, so
   this was not open to a web page, but the gate and PHP disagreed. Two `Host` lines are now a 400, and PHP gets the

@@ -81,3 +81,20 @@ happen, before a release on that system.
 - **Ending the process on Linux and macOS.** When PHP does not stop within the shell's time, `end_now` calls
   `std::process::exit`, which runs the libraries' exit handlers (OpenSSL's among them) while a request may still be
   inside them. Windows uses `TerminateProcess` for that reason. Fix: `_exit` there too.
+
+## putenv() and persistent connections
+
+Two things an app must not do on the shell, on every system, because its requests share one process:
+
+- **`putenv()`** changes the environment of the whole process, under every request thread at once, and on Linux and
+  macOS it races the GUI's own threads, which read the environment without PHP's lock. The shell gives the app its
+  settings through `getenv()` itself (`EmbedOptions::env`); a child process gets its variables through `proc_open()`'s
+  `$env`.
+- **Persistent connections** (`PDO::ATTR_PERSISTENT`, `pfsockopen()`, `pg_pconnect()`, `Redis::pconnect()`,
+  `STREAM_CLIENT_PERSISTENT`) outlive their request on their thread. A request stopped by `max_execution_time` between
+  a command and its reply leaves the reply on the connection, and the thread's next request reads it as its own.
+
+Both are refused twice. The build fails on them in the app's own code (`build/scripts/shared-state-check.php`, run by
+`stage-app.sh`: `app/`, `htdocs/`, `prebuilt/`; `vendor/` is listed, since libraries keep such code for the command line
+or as an unused option). At run time `putenv()`, `pfsockopen()` and the `*_pconnect()` functions are disabled and
+`mysqli`, `pgsql` and `odbc` refuse persistent connections (`settings.rs`, `default_settings`).

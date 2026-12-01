@@ -141,6 +141,17 @@ switch ($path) {
         usleep((int) $_GET['ms'] * 1000);
         echo 'slept';
         break;
+    case '/probe/shared':
+        $refused = [];
+        foreach (['putenv' => ['X=1'], 'pfsockopen' => ['127.0.0.1', 9]] as $function => $args) {
+            try {
+                $function(...$args);
+            } catch (Error $e) {
+                $refused[$function] = $e->getMessage();
+            }
+        }
+        echo json_encode(['exists' => function_exists('putenv'), 'refused' => $refused, 'getenv' => getenv('APP_SECRET')]);
+        break;
     case '/probe/log':
         error_log('probe says hello');
         echo 'logged';
@@ -349,6 +360,17 @@ fn a_request_that_waited_for_a_thread_says_so_in_the_log() {
     let log = fs::read_to_string(fixture.root.join("data/logs/php.log")).unwrap();
     let line = log.lines().find(|line| line.contains("GET /probe/sleep?ms=0&waited=1")).unwrap();
     assert!(line.contains(" s for a free thread"), "{line}");
+}
+
+#[test]
+fn putenv_and_persistent_sockets_are_refused() {
+    let response = json(&call(Request::get("/probe/shared")));
+    assert_eq!(response["exists"], false, "{response}");
+    assert_eq!(response["refused"]["putenv"], "Call to undefined function putenv()");
+    assert_eq!(response["refused"]["pfsockopen"], "Call to undefined function pfsockopen()");
+    assert_eq!(response["getenv"], "s3cret", "the app's settings come from the shell, no putenv() needed");
+    let log = fs::read_to_string(fixture().root.join("data/logs/php.log")).unwrap();
+    assert!(!log.contains("PHP Warning:  Unknown function"), "names of extensions not loaded are no warning: {log}");
 }
 
 #[test]

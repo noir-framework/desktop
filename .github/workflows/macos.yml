@@ -96,7 +96,10 @@ jobs:
       - name: cargo test
         env:
           TAURI_CONFIG: '{"bundle":{"resources":null}}'
-        run: PHP_CONFIG=~/php-zts/bin/php-config DYLD_LIBRARY_PATH=~/php-zts/lib cargo test --workspace --locked
+        # PATH: tests/shared_state.rs runs the build's check with php
+        run: |
+          PATH=~/php-zts/bin:$PATH PHP_CONFIG=~/php-zts/bin/php-config DYLD_LIBRARY_PATH=~/php-zts/lib \
+            cargo test --workspace --locked
 
       - name: Build examples/hello (.app)
         run: |
