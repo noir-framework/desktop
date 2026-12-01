@@ -37,11 +37,15 @@
 //!   window vanished with nothing in the log.
 //! - CHANGES 2026-12-01: a request's line says how long it waited for a free thread: with every thread on a slow
 //!   export, a click waited half a minute while its line said "12.0 ms".
+//! - CHANGES 2026-12-01: PHP's output comes to the shell as it is written ([`Sink`]), past [`SPOOL_AT`] into a file in
+//!   `temp\` ([`FileBody`]), and a handed-over file stays a file: a 400 MB export was held in a buffer that doubled as
+//!   it grew (up to 512 MB), then copied whole, so twice over at least. The Linux window streams a file body; Windows' reads
+//!   it once ([`Response::in_memory`]), as WebView2 takes an answer's bytes in memory.
 
 use std::ffi::CString;
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
-use std::io::Write as _;
+use std::io::{self, BufWriter, Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -75,6 +79,9 @@ const PHP_FILE: &str = if cfg!(windows) {
 } else {
     "libphp.so"
 };
+
+/// PHP's output past this many bytes goes to a file in `temp\` ([`Sink`]) rather than memory.
+pub const SPOOL_AT: usize = 8 * 1024 * 1024;
 
 /// A wait for a free request thread this long goes on the request's line in `php.log`.
 const WAIT_WORTH_NOTING: Duration = Duration::from_millis(500);
@@ -283,9 +290,67 @@ impl Request {
 pub struct Response {
     pub status: u16,
     pub headers: Vec<(String, String)>,
+    /// the body, when it is in memory; empty when it is a [`FileBody`]
     pub body: Vec<u8>,
+    /// the body, when it is a file: PHP's output past [`SPOOL_AT`], or a file PHP handed over ([`crate::files`])
+    pub file: Option<FileBody>,
     /// `memory_get_peak_usage()` of the request
     pub peak_memory: usize,
+}
+
+/// A body read from an open file: `len` bytes from `start`. The handle is the one the shell checked or wrote, so the
+/// bytes are of that version of the file; a spooled answer's file has no name any more (deleted once opened) and goes
+/// with its last handle.
+#[derive(Debug, Clone)]
+pub struct FileBody {
+    pub file: Arc<File>,
+    pub start: u64,
+    pub len: u64,
+}
+
+impl FileBody {
+    /// Its bytes; `UnexpectedEof` if the file has fewer now (cut while it was open).
+    pub fn read_all(&self) -> io::Result<Vec<u8>> {
+        let mut body = Vec::with_capacity(usize::try_from(self.len).unwrap_or(0));
+        self.reader().read_to_end(&mut body)?;
+
+        Ok(body)
+    }
+
+    /// A reader over its bytes, for a body sent as it is read (Linux); it ends with `UnexpectedEof` if the file has
+    /// fewer bytes than [`FileBody::len`] now.
+    #[must_use]
+    pub fn reader(&self) -> FileReader {
+        FileReader { file: Arc::clone(&self.file), at: self.start, end: self.start + self.len }
+    }
+}
+
+/// [`FileBody::reader`]: reads at its own offset, so other readers of the same handle do not move it.
+#[derive(Debug)]
+pub struct FileReader {
+    file: Arc<File>,
+    at: u64,
+    end: u64,
+}
+
+impl Read for FileReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = usize::try_from(self.end - self.at).unwrap_or(usize::MAX);
+        let want = buf.len().min(left);
+        if want == 0 {
+            return Ok(0);
+        }
+        #[cfg(unix)]
+        let n = std::os::unix::fs::FileExt::read_at(&*self.file, &mut buf[..want], self.at)?;
+        #[cfg(windows)]
+        let n = std::os::windows::fs::FileExt::seek_read(&*self.file, &mut buf[..want], self.at)?;
+        if n == 0 {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the file is shorter than when it was opened"));
+        }
+        self.at += n as u64;
+
+        Ok(n)
+    }
 }
 
 impl Response {
@@ -302,9 +367,93 @@ impl Response {
             status,
             headers: vec![("Content-Type".to_string(), "text/plain; charset=utf-8".to_string())],
             body: text.as_bytes().to_vec(),
+            file: None,
             peak_memory: 0,
         }
     }
+
+    /// The answer with its whole body in [`Response::body`]: a [`FileBody`] is read. A file cut while it was open is
+    /// a 503, never a short body.
+    #[must_use]
+    pub fn in_memory(mut self) -> Self {
+        let Some(file) = self.file.take() else { return self };
+        match file.read_all() {
+            Ok(body) => Self { body, ..self },
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
+                Self::text(503, "The file changed while it was sent: try again.")
+            }
+            Err(e) => Self::text(500, &format!("The answer could not be read: {e}")),
+        }
+    }
+}
+
+/// PHP's output as it comes ([`ffi::handle`]): in memory up to [`SPOOL_AT`], then all of it in a file in `dir`
+/// (`temp\`), deleted as soon as it is open, so nothing is left behind whatever happens.
+struct Sink {
+    dir: PathBuf,
+    memory: Vec<u8>,
+    spool: Option<BufWriter<File>>,
+    len: u64,
+    error: Option<io::Error>,
+}
+
+impl Sink {
+    fn new(dir: &Path) -> Self {
+        Self { dir: dir.to_path_buf(), memory: Vec::new(), spool: None, len: 0, error: None }
+    }
+
+    fn write(&mut self, data: &[u8]) {
+        if self.error.is_some() {
+            return;
+        }
+        if self.spool.is_none() && self.memory.len() + data.len() > SPOOL_AT {
+            match spool_file(&self.dir).and_then(|file| {
+                let mut spool = BufWriter::with_capacity(1024 * 1024, file);
+                spool.write_all(&self.memory)?;
+                Ok(spool)
+            }) {
+                Ok(spool) => {
+                    self.memory = Vec::new();
+                    self.spool = Some(spool);
+                }
+                Err(e) => {
+                    self.error = Some(e);
+                    return;
+                }
+            }
+        }
+        let written = if let Some(spool) = &mut self.spool {
+            spool.write_all(data)
+        } else {
+            self.memory.extend_from_slice(data);
+            Ok(())
+        };
+        match written {
+            Ok(()) => self.len += data.len() as u64,
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    /// The body: in memory, or the spooled file.
+    fn finish(self) -> io::Result<(Vec<u8>, Option<FileBody>)> {
+        if let Some(e) = self.error {
+            return Err(e);
+        }
+        let Some(spool) = self.spool else { return Ok((self.memory, None)) };
+        let file = spool.into_inner().map_err(io::IntoInnerError::into_error)?;
+
+        Ok((Vec::new(), Some(FileBody { file: Arc::new(file), start: 0, len: self.len })))
+    }
+}
+
+/// A new file in `dir` for one answer, open to write and read, and deleted at once: the open handle keeps it (Windows:
+/// the shell's files are opened with delete sharing), and it goes when the handle does, even if the app is killed.
+fn spool_file(dir: &Path) -> io::Result<File> {
+    let path = dir.join(format!("answer-{}.tmp", crate::data::random_hex(8)?));
+    let file = OpenOptions::new().read(true).write(true).create_new(true).open(&path)?;
+    let _ = fs::remove_file(&path);
+
+    Ok(file)
 }
 
 type Reply = Box<dyn FnOnce(Response) + Send>;
@@ -326,6 +475,8 @@ struct Site {
     host: String,
     port: u16,
     file_roots: Vec<PathBuf>,
+    /// where answers past [`SPOOL_AT`] go: `temp\`
+    spool_dir: PathBuf,
 }
 
 /// The running PHP. Dropping it stops PHP (after the requests in flight).
@@ -396,6 +547,7 @@ impl Php {
             host: options.host.clone(),
             port: options.port,
             file_roots: options.file_roots.clone(),
+            spool_dir: options.data.temp(),
         });
         let threads = if ffi::is_zts(api) { options.threads.max(1) } else { 1 };
 
@@ -452,7 +604,8 @@ impl Php {
     }
 
     /// Queues a request from the window; `reply` is called on a PHP thread with the answer (a 503 if PHP has
-    /// stopped). A [`crate::service::SHELL_HEADER`] in it is taken out: only the shell's services send that.
+    /// stopped). A big body comes as a [`FileBody`] ([`Response::file`]): send it from there, or take
+    /// [`Response::in_memory`]. A [`crate::service::SHELL_HEADER`] in it is taken out: only the shell's services send that.
     pub fn submit(&self, mut request: Request, reply: impl FnOnce(Response) + Send + 'static) {
         request.headers.retain(|(name, _)| !crate::service::is_shell_header(name));
         self.queue(Job { request, reply: Box::new(reply), quiet: false, queued: Instant::now() });
@@ -465,7 +618,7 @@ impl Php {
             let _ = tx.send(response);
         };
         self.queue(Job { request, reply: Box::new(reply), quiet: true, queued: Instant::now() });
-        rx.recv().unwrap_or_else(|_| Response::text(500, "PHP did not answer."))
+        rx.recv().map_or_else(|_| Response::text(500, "PHP did not answer."), Response::in_memory)
     }
 
     fn queue(&self, job: Job) {
@@ -478,14 +631,14 @@ impl Php {
         }
     }
 
-    /// Runs a request and waits for the answer.
+    /// Runs a request and waits for the answer, its whole body in memory ([`Response::in_memory`]).
     #[must_use]
     pub fn call(&self, request: Request) -> Response {
         let (tx, rx) = mpsc::channel();
         self.submit(request, move |response| {
             let _ = tx.send(response);
         });
-        rx.recv().unwrap_or_else(|_| Response::text(500, "PHP did not answer."))
+        rx.recv().map_or_else(|_| Response::text(500, "PHP did not answer."), Response::in_memory)
     }
 
     /// Requests `paths` once, so OPcache compiles the code while the window is still starting. Best effort.
@@ -566,7 +719,18 @@ fn run(api: &ffi::Api, site: &Site, request: &Request) -> Response {
         return Response::text(400, "Bad request");
     };
 
-    ffi::handle(api, &prepared, &request.body)
+    let mut sink = Sink::new(&site.spool_dir);
+    let response = match ffi::handle(api, &prepared, &request.body, &mut sink) {
+        Ok(response) => response,
+        Err(shells) => return shells,
+    };
+    match sink.finish() {
+        Ok((body, file)) => Response { body, file, ..response },
+        Err(e) => {
+            log(&format!("{} {}: the answer could not be kept: {e}", request.method, request.uri));
+            Response::text(500, "The answer could not be kept: see logs\\php.log")
+        }
+    }
 }
 
 /// A request as C strings, alive while PHP runs it.
@@ -721,7 +885,7 @@ mod ffi {
     use std::path::Path;
     use std::ptr;
 
-    use super::{Prepared, Response, log, parse_headers};
+    use super::{Prepared, Response, Sink, log, parse_headers};
 
     #[repr(C)]
     struct Pair {
@@ -742,6 +906,8 @@ mod ffi {
         body_len: usize,
         server: *const Pair,
         server_len: usize,
+        write: WriteFn,
+        write_context: *mut c_void,
     }
 
     #[repr(C)]
@@ -749,16 +915,29 @@ mod ffi {
         status: c_int,
         headers: *mut c_char,
         headers_len: usize,
-        body: *mut c_char,
-        body_len: usize,
         peak_memory: usize,
         out_of_memory: c_int,
+    }
+
+    type WriteFn = extern "C" fn(*mut c_void, *const c_char, usize) -> c_int;
+
+    /// The body as PHP writes it (`nsp_ub_write`), into the [`Sink`] [`handle`] passed.
+    extern "C" fn write(context: *mut c_void, data: *const c_char, len: usize) -> c_int {
+        if context.is_null() || data.is_null() || len == 0 {
+            return 0;
+        }
+        // SAFETY: `context` is the `&mut Sink` handle() put in the request, alive and not otherwise used until
+        // (api.handle) returns, and PHP writes from the thread running that call; `data` holds `len` bytes for the call
+        let (sink, data) =
+            unsafe { (&mut *context.cast::<Sink>(), std::slice::from_raw_parts(data.cast::<u8>(), len)) };
+        sink.write(data);
+        0
     }
 
     type LogFn = extern "C" fn(*const c_char, usize);
 
     /// The version of [`Api`] this shell speaks: `crates/noirapi-php`'s `ABI`.
-    const ABI: u32 = 2;
+    const ABI: u32 = 3;
 
     /// The table `noirapi_php_open()` returns: `crates/noirapi-php`'s `Api`, field for field (the structs as `sapi.c`
     /// declares them).
@@ -965,7 +1144,9 @@ mod ffi {
         unsafe { (api.shutdown)() }
     }
 
-    pub fn handle(api: &Api, request: &Prepared, body: &[u8]) -> Response {
+    /// Runs the request; its body goes to `sink` as PHP writes it, and the rest of the answer comes back. `Err`: the
+    /// shell's own answer, as PHP could not run the request.
+    pub fn handle(api: &Api, request: &Prepared, body: &[u8], sink: &mut Sink) -> Result<Response, Response> {
         let server: Vec<Pair> = request
             .server
             .iter()
@@ -982,22 +1163,17 @@ mod ffi {
             body_len: body.len(),
             server: server.as_ptr(),
             server_len: server.len(),
+            write,
+            write_context: ptr::from_mut(sink).cast(),
         };
-        let mut out = RawResponse {
-            status: 0,
-            headers: ptr::null_mut(),
-            headers_len: 0,
-            body: ptr::null_mut(),
-            body_len: 0,
-            peak_memory: 0,
-            out_of_memory: 0,
-        };
+        let mut out =
+            RawResponse { status: 0, headers: ptr::null_mut(), headers_len: 0, peak_memory: 0, out_of_memory: 0 };
 
         // SAFETY: `c_request` points into `request`, `body` and `server`, all alive until the call returns; sapi.c
         // does not keep them. This thread is a PHP request thread (startup() or thread_start() ran on it).
         let result = unsafe { (api.handle)(&raw const c_request, &raw mut out) };
-        // SAFETY: the call filled `out` with malloc'd buffers of the given lengths (or null); copied before freeing
-        let (headers, body_bytes) = unsafe { (bytes(out.headers, out.headers_len), bytes(out.body, out.body_len)) };
+        // SAFETY: the call filled `out.headers` with a malloc'd buffer of that length (or null); copied before freeing
+        let headers = unsafe { bytes(out.headers, out.headers_len) };
         let status = u16::try_from(out.status).unwrap_or(500);
         let peak_memory = out.peak_memory;
         let out_of_memory = out.out_of_memory != 0;
@@ -1005,13 +1181,13 @@ mod ffi {
         unsafe { (api.response_free)(&raw mut out) };
 
         if result != 0 {
-            return Response::text(500, "PHP could not start the request: see logs\\php.log");
+            return Err(Response::text(500, "PHP could not start the request: see logs\\php.log"));
         }
         if out_of_memory {
-            return Response::text(500, "The answer did not fit in memory.");
+            return Err(Response::text(500, "The answer's headers did not fit in memory."));
         }
 
-        Response { status, headers: parse_headers(&headers), body: body_bytes, peak_memory }
+        Ok(Response { status, headers: parse_headers(&headers), peak_memory, ..Response::default() })
     }
 
     /// # Safety
@@ -1088,6 +1264,38 @@ mod tests {
         );
         assert_eq!(ended_abruptly("[10:00:00] guard: …\n"), None, "PHP never started: that run said why itself");
         assert_eq!(ended_abruptly(&format!("{started}{}\n", "é".repeat(400))).map(|l| l.chars().count()), Some(300));
+    }
+
+    #[test]
+    fn a_big_answer_goes_to_a_file_that_leaves_nothing_behind() {
+        let dir = std::env::temp_dir().join(format!("noirapi-sink-{}", crate::data::random_hex(4).unwrap()));
+        fs::create_dir_all(&dir).unwrap();
+        let mut small = Sink::new(&dir);
+        small.write(b"hello");
+        let (body, file) = small.finish().unwrap();
+        assert_eq!(body, b"hello");
+        assert!(file.is_none(), "small answers stay in memory");
+
+        let mut big = Sink::new(&dir);
+        let chunk = vec![7u8; 1024 * 1024];
+        for _ in 0..9 {
+            big.write(&chunk);
+        }
+        big.write(b"end");
+        if cfg!(unix) {
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), 0, "the spooled file has no name: nothing to leave behind");
+        }
+        let (body, file) = big.finish().unwrap();
+        assert_eq!(body, b"", "not held in memory");
+        let file = file.unwrap();
+        assert_eq!(file.len, 9 * 1024 * 1024 + 3);
+        let all = file.read_all().unwrap();
+        assert_eq!(all.len(), 9 * 1024 * 1024 + 3);
+        assert!(all.starts_with(&[7, 7, 7]) && all.ends_with(b"end"));
+        let mut part = Vec::new();
+        FileBody { start: all.len() as u64 - 3, len: 3, ..file }.reader().read_to_end(&mut part).unwrap();
+        assert_eq!(part, b"end");
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -1182,6 +1390,7 @@ mod tests {
             host: "app.localhost".into(),
             port: 80,
             file_roots: Vec::new(),
+            spool_dir: PathBuf::from("/tmp"),
         };
         let request = Request {
             method: "post".into(),

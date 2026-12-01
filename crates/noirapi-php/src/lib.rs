@@ -15,6 +15,7 @@
 //!   into the exe (Windows loaded it before `main`).
 //! - CHANGES 2026-11-28: installed next to the exe, not in `php\`: it is the shell's native library, not PHP's.
 //! - CHANGES 2026-12-01: ABI 2, `stderr_to`: PHP's last words before it ends the process itself reach `php.log`.
+//! - CHANGES 2026-12-01: ABI 3, the body goes to the shell as PHP writes it (`nsp_request.write`), not in a buffer.
 
 // the whole crate is the C boundary: a table of the SAPI's functions
 #![allow(unsafe_code)]
@@ -22,7 +23,7 @@
 use std::ffi::{c_char, c_int, c_void};
 
 /// The version of [`Api`]: raised on every change to the table or to the structs its calls take.
-pub const ABI: u32 = 2;
+pub const ABI: u32 = 3;
 
 /// PHP's log messages: a buffer and its length, valid for the call.
 pub type LogFn = extern "C" fn(*const c_char, usize);

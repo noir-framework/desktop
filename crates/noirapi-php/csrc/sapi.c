@@ -12,8 +12,8 @@
  *   PHP's own rfc1867 handler) and every $_SERVER entry come from the shell; nothing is read from the process.
  * - getenv(): answered from the shell's map (CONFIG, NOIRAPI_DATA, the app's secret) before the process environment,
  *   so the secret never has to be put in the environment.
- * - Response: the status, the header lines and the body are collected in malloc'd buffers the shell copies and frees
- *   (nsp_response_free).
+ * - Response: the status and the header lines are collected in a malloc'd buffer the shell copies and frees
+ *   (nsp_response_free); the body goes to the shell as PHP writes it (nsp_request.write), so it is never held here.
  * - Thread safety: on a ZTS build (Windows, php8ts.dll) every request thread has its own PHP globals (ts_resource);
  *   on an NTS build (Debian's libphp, the Linux tests) the shell uses one thread.
  *
@@ -23,6 +23,8 @@
  * - CREATED 2026-11-28: PHP inside the shell, replacing a php -S child process.
  * - CHANGES 2026-11-28: moved into noirapi.dll (crates/noirapi-php), so the exe no longer imports php8ts.dll and the
  *   shell can check PHP's files before anything of PHP is loaded.
+ * - CHANGES 2026-12-01: the body goes to the shell as it is written (nsp_request.write): it was collected in a buffer
+ *   that doubled as it grew, and copied whole by the shell, so a big export was in memory twice over at least.
  */
 
 #include <php.h>
@@ -50,6 +52,9 @@ typedef struct nsp_pair {
     size_t value_len;
 } nsp_pair;
 
+/* Takes len bytes of the response's body, in order; returns 0 (the shell notes its own write errors). */
+typedef int (*nsp_write_fn)(void *context, const char *data, size_t len);
+
 typedef struct nsp_request {
     const char *method;       /* NUL-terminated, e.g. "GET" */
     const char *uri;          /* path and query, NUL-terminated */
@@ -61,16 +66,16 @@ typedef struct nsp_request {
     size_t body_len;
     const nsp_pair *server;   /* $_SERVER */
     size_t server_len;
+    nsp_write_fn write;       /* the body, as PHP writes it */
+    void *write_context;      /* passed to write */
 } nsp_request;
 
 typedef struct nsp_response {
     int status;
     char *headers;            /* "Name: value\n" lines, malloc'd */
     size_t headers_len;
-    char *body;               /* malloc'd */
-    size_t body_len;
     size_t peak_memory;       /* memory_get_peak_usage() of the request */
-    int out_of_memory;        /* a buffer could not grow: headers or body are incomplete */
+    int out_of_memory;        /* the headers' buffer could not grow: they are incomplete */
 } nsp_response;
 
 typedef void (*nsp_log_fn)(const char *message, size_t length);
@@ -88,7 +93,6 @@ typedef struct context {
     const nsp_request *request;
     size_t body_read;
     buffer headers;
-    buffer body;
     int status;
     int out_of_memory;
 } context;
@@ -144,7 +148,7 @@ static size_t nsp_ub_write(const char *str, size_t len)
 {
     context *c = current();
     if (c != NULL) {
-        append(c, &c->body, str, len);
+        c->request->write(c->request->write_context, str, len);
     } else if (log_fn != NULL) {
         /* output outside a request (startup): to the log, not lost */
         log_fn(str, len);
@@ -418,8 +422,6 @@ int nsp_handle(const nsp_request *request, nsp_response *response)
     response->status = c.status;
     response->headers = c.headers.data;
     response->headers_len = c.headers.len;
-    response->body = c.body.data;
-    response->body_len = c.body.len;
     response->out_of_memory = c.out_of_memory;
 
     return result;
@@ -428,9 +430,7 @@ int nsp_handle(const nsp_request *request, nsp_response *response)
 void nsp_response_free(nsp_response *response)
 {
     free(response->headers);
-    free(response->body);
     response->headers = NULL;
-    response->body = NULL;
 }
 
 /*

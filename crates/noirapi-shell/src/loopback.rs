@@ -18,6 +18,7 @@
 //! - CREATED 2026-11-28: instead of the custom scheme on Linux (the spike in `WSLg`: cookies, redirects, uploads).
 //! - CHANGES 2026-12-01: two `Host` lines are a 400: the gate checked the first, PHP's `HTTP_HOST` was the last.
 
+use std::io::Cursor;
 use std::sync::Arc;
 use std::thread;
 
@@ -172,18 +173,25 @@ fn serve(handle: &AppHandle<Wry>, gate: &Gate, mut request: tiny_http::Request) 
 }
 
 /// PHP's (or the shell's) answer, as HTTP; a header that is not valid HTTP is left out, and so are the ones the
-/// server writes itself (length, transfer encoding, connection).
+/// server writes itself (length, transfer encoding, connection). A file body (a handed-over file, or PHP's output
+/// spooled to `temp/`) is sent as it is read, so its size never has to fit in memory.
 fn respond(request: tiny_http::Request, response: Response) {
-    let mut out = tiny_http::Response::from_data(response.body).with_status_code(response.status);
-    for (name, value) in &response.headers {
-        if ["content-length", "transfer-encoding", "connection"].contains(&name.to_ascii_lowercase().as_str()) {
-            continue;
-        }
-        if let Ok(header) = tiny_http::Header::from_bytes(name.as_bytes(), value.as_bytes()) {
-            out.add_header(header);
-        }
-    }
-    let _ = request.respond(out);
+    let headers: Vec<tiny_http::Header> = response
+        .headers
+        .iter()
+        .filter(|(name, _)| {
+            !["content-length", "transfer-encoding", "connection"].contains(&name.to_ascii_lowercase().as_str())
+        })
+        .filter_map(|(name, value)| tiny_http::Header::from_bytes(name.as_bytes(), value.as_bytes()).ok())
+        .collect();
+    let status = tiny_http::StatusCode(response.status);
+    let _ = if let Some(file) = response.file {
+        let len = usize::try_from(file.len).ok();
+        request.respond(tiny_http::Response::new(status, headers, file.reader(), len, None))
+    } else {
+        let len = response.body.len();
+        request.respond(tiny_http::Response::new(status, headers, Cursor::new(response.body), Some(len), None))
+    };
 }
 
 /// The app's own port in the dynamic range, from its identifier (FNV-1a), so its origin stays the same between

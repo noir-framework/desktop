@@ -626,6 +626,8 @@ fn from_http(request: http::Request<Vec<u8>>) -> Request {
 /// PHP's answer for the window; a header WebView2 would refuse (not a valid name or value) is left out, and so is
 /// `Speculation-Rules` ([`webview::NO_PREFETCH_SCRIPT`]: their prefetch would not come back here).
 fn to_http(response: Response) -> http::Response<Cow<'static, [u8]>> {
+    // WebView2 takes an answer's bytes in memory: a file body (spooled or handed over) is read once, here
+    let response = response.in_memory();
     let mut builder = http::Response::builder().status(response.status);
     for (name, value) in &response.headers {
         if name.eq_ignore_ascii_case("speculation-rules") {

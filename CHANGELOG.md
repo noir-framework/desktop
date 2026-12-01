@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **A big answer no longer has to fit in memory twice.** PHP's output was collected in `noirapi.dll` in a buffer
+  that doubled as it grew, then copied whole into the shell, and a handed-over file was read whole into memory. Now
+  PHP's output goes to the shell as it is written (`noirapi.dll`'s table is version 3); past 8 MB it continues in a
+  file in `temp\`, deleted as soon as it is open, so nothing is left behind even if the app is killed. A handed-over
+  file stays the open file it was checked from. On Linux the window gets such a body as it is read, so its size
+  never has to fit in memory; WebView2 takes an answer's bytes in memory, so on Windows it is read once, where it
+  used to be in memory two or three times. `Php::call` and services still get their bytes in `Response::body`.
 - **No `putenv()` and no persistent connections in an app.** The app runs on several PHP threads of one process:
   `putenv()` changes the environment under every request at once (and races the GUI's threads on Linux and macOS),
   and a persistent connection outlives its request, so one stopped by `max_execution_time` mid-command leaves its

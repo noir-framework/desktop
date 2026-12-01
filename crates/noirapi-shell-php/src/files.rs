@@ -10,6 +10,8 @@
 //!   and `If-Range` sends the asked part only while the file still has that tag (the whole file otherwise).
 //! - The file is opened once: its size, its tag and the bytes sent all come from that one handle, so a file PHP
 //!   writes again meanwhile (a second click on "report.pdf") never pairs one version's headers with another's bytes.
+//!   The answer carries that handle ([`FileBody`]): the Linux window streams it, Windows' reads it once
+//!   ([`Response::in_memory`]); a file cut meanwhile is a 503 there, never a short body.
 //! - PHP's own headers stay (`Content-Type`, `Content-Disposition`, `Cache-Control`), its `Content-Length` and the
 //!   hand-over header go.
 //!
@@ -17,14 +19,15 @@
 //! - CREATED 2026-11-28: the shell's half of noirapi's `send_file`, as nginx's `X-Accel-Redirect` is on the web.
 //! - CHANGES 2026-12-01: one handle for the headers and the bytes (they came from a `stat` of the path and a second
 //!   open); the tag to the nanosecond (a file rewritten in the same second with the same size kept its tag, and a 304
-//!   kept the old one in the window); 304 only for `GET` and `HEAD`; `If-Range`.
+//!   kept the old one in the window); 304 only for `GET` and `HEAD`; `If-Range`. The answer is the open file, not
+//!   its bytes read into memory (a 2 GB file took 2 GB, and more on its way to the window).
 
 use std::fs::File;
-use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::embed::{Request, Response};
+use crate::embed::{FileBody, Request, Response};
 
 /// The header PHP names the file in.
 pub const HEADER: &str = "X-Noirapi-File";
@@ -36,12 +39,10 @@ pub enum Refused {
     Missing,
     /// outside every allowed root
     Outside,
-    /// shorter than when it was opened: written again while it was being sent
-    Changed,
 }
 
 /// Sends the file `response` names, if it names one; any other response comes back as it was. `Err` carries the
-/// answer (a 404; a 503 for a file written again while it was read) and why.
+/// 404 to answer and why.
 pub fn resolve(response: Response, request: &Request, roots: &[PathBuf]) -> Result<Response, (Response, Refused)> {
     let Some(named) = response.header(HEADER).map(PathBuf::from) else {
         return Ok(response);
@@ -50,14 +51,11 @@ pub fn resolve(response: Response, request: &Request, roots: &[PathBuf]) -> Resu
     let path = allowed(&named, roots).map_err(not_found)?;
     let file = File::open(&path).map_err(|_| not_found(Refused::Missing))?;
 
-    send(file, response, request).map_err(|why| match why {
-        Refused::Changed => (Response::text(503, "The file changed while it was sent: try again."), why),
-        _ => not_found(why),
-    })
+    send(file, response, request).map_err(not_found)
 }
 
-/// The answer for an open file: headers and bytes from this one handle.
-fn send(mut file: File, response: Response, request: &Request) -> Result<Response, Refused> {
+/// The answer for an open file: headers and body ([`FileBody`]) from this one handle.
+fn send(file: File, response: Response, request: &Request) -> Result<Response, Refused> {
     let meta = file.metadata().map_err(|_| Refused::Missing)?;
     if !meta.is_file() {
         return Err(Refused::Missing);
@@ -72,17 +70,19 @@ fn send(mut file: File, response: Response, request: &Request) -> Result<Respons
         .collect();
     headers.push(("Accept-Ranges".into(), "bytes".into()));
     headers.push(("ETag".into(), etag.clone()));
-    let answer = |status: u16, headers: Vec<(String, String)>, body: Vec<u8>| Response {
+    let file = Arc::new(file);
+    let answer = |status: u16, headers: Vec<(String, String)>, body: Option<(u64, u64)>| Response {
         status,
         headers,
-        body,
+        body: Vec::new(),
+        file: body.map(|(start, len)| FileBody { file: Arc::clone(&file), start, len }),
         peak_memory: response.peak_memory,
     };
 
     let head = request.method.eq_ignore_ascii_case("HEAD");
     let safe = head || request.method.eq_ignore_ascii_case("GET");
     if safe && request.header("If-None-Match").is_some_and(|tags| tags.split(',').any(|tag| tag.trim() == etag)) {
-        return Ok(answer(304, headers, Vec::new()));
+        return Ok(answer(304, headers, None));
     }
 
     // a part of the version the window has, or the whole file: If-Range with another tag (or a date) means it changed
@@ -91,17 +91,15 @@ fn send(mut file: File, response: Response, request: &Request) -> Result<Respons
         Some(Some((start, end))) => {
             headers.push(("Content-Range".into(), format!("bytes {start}-{end}/{len}")));
             headers.push(("Content-Length".into(), (end - start + 1).to_string()));
-            let body = if head { Vec::new() } else { read(&mut file, start, end - start + 1)? };
-            Ok(answer(206, headers, body))
+            Ok(answer(206, headers, (!head).then_some((start, end - start + 1))))
         }
         Some(None) if len > 0 && !is_multi(request) => {
             headers.push(("Content-Range".into(), format!("bytes */{len}")));
-            Ok(answer(416, headers, Vec::new()))
+            Ok(answer(416, headers, None))
         }
         _ => {
             headers.push(("Content-Length".into(), len.to_string()));
-            let body = if head { Vec::new() } else { read(&mut file, 0, len)? };
-            Ok(answer(response.status, headers, body))
+            Ok(answer(response.status, headers, (!head).then_some((0, len))))
         }
     }
 }
@@ -151,21 +149,10 @@ fn byte_range(header: &str, len: u64) -> Option<(u64, u64)> {
     (start <= end && start < len).then_some((start, end))
 }
 
-/// `count` bytes from `start`; [`Refused::Changed`] if the file has fewer now (cut while it was open).
-fn read(file: &mut File, start: u64, count: u64) -> Result<Vec<u8>, Refused> {
-    file.seek(SeekFrom::Start(start)).map_err(|_| Refused::Missing)?;
-    let mut body = Vec::with_capacity(usize::try_from(count).unwrap_or(0));
-    file.take(count).read_to_end(&mut body).map_err(|_| Refused::Missing)?;
-    if u64::try_from(body.len()).ok() != Some(count) {
-        return Err(Refused::Changed);
-    }
-
-    Ok(body)
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::io::Read as _;
     use std::time::Duration;
 
     use super::*;
@@ -189,7 +176,7 @@ mod tests {
             headers: headers.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect(),
             ..Request::get("/report")
         };
-        resolve(handed_over(file), &request, &[root.to_path_buf()]).unwrap()
+        resolve(handed_over(file), &request, &[root.to_path_buf()]).unwrap().in_memory()
     }
 
     #[test]
@@ -235,12 +222,17 @@ mod tests {
     #[test]
     fn a_file_cut_while_it_is_sent_is_refused_not_sent_short() {
         let (dir, file) = report();
-        let mut opened = File::open(&file).unwrap();
-        // cut after send() took its size (100) from the handle
+        let request = Request::get("/report");
+        let answer = resolve(handed_over(&file), &request, std::slice::from_ref(&dir)).unwrap();
+        let body = answer.file.clone().expect("the answer is the open file, not its bytes");
+        assert_eq!((body.start, body.len), (0, 100));
+        assert_eq!(answer.body, b"");
+        // cut after the answer took its size (100) from the handle
         fs::OpenOptions::new().write(true).open(&file).unwrap().set_len(10).unwrap();
-        assert_eq!(read(&mut opened, 0, 100), Err(Refused::Changed));
-        assert_eq!(read(&mut opened, 0, 10).map(|body| body.len()), Ok(10));
-        drop(opened);
+        assert_eq!(body.read_all().unwrap_err().kind(), std::io::ErrorKind::UnexpectedEof);
+        let mut streamed = Vec::new();
+        assert!(body.reader().read_to_end(&mut streamed).is_err(), "a stream ends with an error, not short and quiet");
+        assert_eq!(answer.in_memory().status, 503);
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -254,7 +246,7 @@ mod tests {
         fs::write(&new, b"a shorter, newer report").unwrap();
         fs::rename(&new, &file).unwrap();
 
-        let response = send(opened, handed_over(&file), &Request::get("/report")).unwrap();
+        let response = send(opened, handed_over(&file), &Request::get("/report")).unwrap().in_memory();
         assert_eq!(response.header("Content-Length"), Some("100"));
         assert_eq!(response.body, (0..100u8).collect::<Vec<_>>(), "one version: the one opened");
         let _ = fs::remove_dir_all(dir);

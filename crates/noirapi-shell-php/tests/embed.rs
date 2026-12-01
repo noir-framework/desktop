@@ -112,6 +112,12 @@ switch ($path) {
     case '/probe/big':
         echo str_repeat('x', 5 * 1024 * 1024);
         break;
+    case '/probe/huge':
+        // past the shell's 8 MB in memory, written as an export would be: line by line
+        for ($i = 0; $i < 200000; $i++) {
+            printf("%08d,%s\n", $i, str_repeat('y', 47));
+        }
+        break;
     case '/probe/file':
         header('Content-Type: application/pdf');
         header('Content-Disposition: inline; filename="report.pdf"');
@@ -371,6 +377,33 @@ fn putenv_and_persistent_sockets_are_refused() {
     assert_eq!(response["getenv"], "s3cret", "the app's settings come from the shell, no putenv() needed");
     let log = fs::read_to_string(fixture().root.join("data/logs/php.log")).unwrap();
     assert!(!log.contains("PHP Warning:  Unknown function"), "names of extensions not loaded are no warning: {log}");
+}
+
+#[test]
+fn a_huge_answer_is_a_file_in_temp_that_leaves_nothing_behind() {
+    let fixture = fixture();
+    let (tx, rx) = mpsc::channel();
+    fixture.php.submit(Request::get("/probe/huge"), move |response| {
+        let _ = tx.send(response);
+    });
+    let response = rx.recv().unwrap();
+    assert_eq!(response.status, 200);
+    assert_eq!(response.body, b"", "not held in memory");
+    let file = response.file.clone().expect("spooled to a file");
+    assert_eq!(file.len, 200_000 * 57);
+    if cfg!(unix) {
+        let left: Vec<_> = fs::read_dir(fixture.root.join("data/temp"))
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with("answer-"))
+            .collect();
+        assert!(left.is_empty(), "the spooled file has no name: {left:?}");
+    }
+    let body = response.in_memory().body;
+    assert_eq!(body.len(), 200_000 * 57);
+    let last = format!("00199999,{}\n", "y".repeat(47));
+    assert!(body.starts_with(b"00000000,yyy") && body.ends_with(last.as_bytes()));
+    assert_eq!(call(Request::get("/probe/huge")).body.len(), 200_000 * 57, "call() gives the bytes");
 }
 
 #[test]
