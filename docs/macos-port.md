@@ -131,6 +131,10 @@ php.net has no macOS binaries, and Homebrew's PHP is NTS and linked to Homebrew'
 - `opcache.jit` stays off (the shell does not turn it on): JIT under the hardened runtime would need the
   `allow-jit` entitlement.
 
+Thread-safe is not enough on its own: a few things are shared by every thread on macOS that Windows keeps per thread
+(`umask()`, `setlocale()`, OPcache's restart check, and `max_execution_time` with one timer for the process). See
+[php-threads.md](php-threads.md#shared-state-to-fix-before-a-linux-or-macos-release) before calling the port done.
+
 Architectures: Apple Silicon (`aarch64-apple-darwin`) first. Intel (`x86_64-apple-darwin`) or a universal build
 (`lipo` of every library) only if the owner wants it.
 

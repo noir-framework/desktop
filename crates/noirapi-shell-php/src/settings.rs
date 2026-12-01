@@ -7,6 +7,8 @@
 //! - CHANGES 2026-11-28: `phar.require_hash=0`: `app.phar` has no signature any more (`build-phar.php`): PHP hashed
 //!   the whole archive on every request (~27 ms for 30 MB), while the shell checks its SHA-256 once at launch.
 //! - CHANGES 2026-11-29: [`ca_bundle`]: PHP's https calls failed on Windows (no CA bundle in php.net's build).
+//! - CHANGES 2026-12-01: no `putenv()` and no persistent connections (`disable_functions`, `*.allow_persistent=0`);
+//!   the build refuses them in the app's own code too (`build/scripts/shared-state-check.php`).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,6 +18,13 @@ use std::path::{Path, PathBuf};
 /// look at it (`file_update_protection=0`). `phar.require_hash=0`: `app.phar` carries no signature, which PHP would
 /// check by hashing the whole archive on every request; the shell checks the file's SHA-256 at launch instead
 /// (`integrity`) and holds it unchangeable while the app runs.
+///
+/// No `putenv()` and no persistent connections: the app runs on several PHP threads of one process. `putenv()` changes
+/// the whole process's environment (and races the GUI's threads on Linux and macOS); a persistent connection outlives
+/// its request on its thread, so one stopped by `max_execution_time` between a command and its reply leaves the reply
+/// for that thread's next request. The app's settings reach `getenv()` from the shell instead (`EmbedOptions::env`).
+/// PDO's `ATTR_PERSISTENT` has no setting: the build refuses it in the app's code (`shared-state-check.php`). An app
+/// that sets `disable_functions` itself replaces this list, so it keeps these names in its own.
 #[must_use]
 pub fn default_settings() -> Vec<String> {
     [
@@ -36,6 +45,10 @@ pub fn default_settings() -> Vec<String> {
         "opcache.memory_consumption=128",
         "opcache.validate_timestamps=0",
         "opcache.file_update_protection=0",
+        "disable_functions=putenv,pfsockopen,pg_pconnect,odbc_pconnect,oci_pconnect,db2_pconnect",
+        "mysqli.allow_persistent=0",
+        "pgsql.allow_persistent=0",
+        "odbc.allow_persistent=0",
     ]
     .into_iter()
     .map(String::from)

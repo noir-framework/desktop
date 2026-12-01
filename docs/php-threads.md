@@ -52,3 +52,49 @@ As php-fpm, or `php -S` with `PHP_CLI_SERVER_WORKERS`. Not chosen, because:
 - No distribution ships an embeddable ZTS `libphp` (Debian's is NTS, without `phar`), so on Linux the shell's PHP is
   compiled from php.net's source (`build/docker/php-linux.Dockerfile`). On Windows it is php.net's own thread-safe
   build (`php8ts.dll`). macOS will need a ZTS build of its own as well ([macos-port.md](macos-port.md)).
+
+## Shared state to fix before a Linux or macOS release
+
+Windows' ZTS PHP keeps more per thread than the others do. These were found on 2026-12-01 by comparing the shell with
+oxphp, another server that embeds ZTS PHP; each was checked in PHP 8.5.13's source. None has a trigger in the apps
+today (none calls these functions), so they wait for the ports. Each needs a fix, or a test that shows it cannot
+happen, before a release on that system.
+
+- **`umask()`.** Each thread remembers the process's mask the first time a request on it calls `umask()`, even only
+  to read it (`ext/standard/file.c`, `BG(umask)`), and never forgets it: from then on every request that ends on that
+  thread sets the whole process back to it (`basic_functions.c`, request shutdown). If another request had the mask
+  at 0 at that moment, files are made 0666 and folders 0777 until the app restarts. Fix: after each request, restore
+  the mask saved at startup and reset `BG(umask)` to -1 (in `sapi.c`'s `nsp_handle`).
+- **`setlocale()`.** On Windows PHP gives each ZTS thread its own locale (`_configthreadlocale`, `main/main.c`);
+  elsewhere `setlocale()` changes the locale of the process, and a request that changed it sets `LC_ALL` back to
+  `"C"` as it ends, under the others. Number and date formatting of one request can change in the middle of another.
+  Fix: a `uselocale()` locale per thread, with PHP's `setlocale()` replaced by one that changes only that.
+- **`opcache_reset()`.** OPcache restarts its shared memory only when nobody uses it. On Linux and macOS it asks with
+  `fcntl(F_GETLK)` (`ZendAccelerator.c`, `accel_is_inactive`), which never sees locks held by the asking process, so
+  it restarts under the other request threads while they run cached code. On Windows it counts users atomically. The
+  shell never resets the cache and 128 MB is far from full, so only an app calling `opcache_reset()` triggers it. Fix:
+  `disable_functions=opcache_reset` on those systems, or a count of users of our own.
+- **`max_execution_time` on macOS.** Linux's ZTS PHP has a timer per thread (`timer_create`); macOS has no such call,
+  and PHP falls back to `setitimer`, one timer for the whole process. Each request then moves or cancels the others'
+  limit, and the signal can stop whichever thread gets it. Check `php -i` for "Zend Max Execution Timers" on the Mac
+  build; if it is off, test a runaway request next to a short one.
+- **Ending the process on Linux and macOS.** When PHP does not stop within the shell's time, `end_now` calls
+  `std::process::exit`, which runs the libraries' exit handlers (OpenSSL's among them) while a request may still be
+  inside them. Windows uses `TerminateProcess` for that reason. Fix: `_exit` there too.
+
+## putenv() and persistent connections
+
+Two things an app must not do on the shell, on every system, because its requests share one process:
+
+- **`putenv()`** changes the environment of the whole process, under every request thread at once, and on Linux and
+  macOS it races the GUI's own threads, which read the environment without PHP's lock. The shell gives the app its
+  settings through `getenv()` itself (`EmbedOptions::env`); a child process gets its variables through `proc_open()`'s
+  `$env`.
+- **Persistent connections** (`PDO::ATTR_PERSISTENT`, `pfsockopen()`, `pg_pconnect()`, `Redis::pconnect()`,
+  `STREAM_CLIENT_PERSISTENT`) outlive their request on their thread. A request stopped by `max_execution_time` between
+  a command and its reply leaves the reply on the connection, and the thread's next request reads it as its own.
+
+Both are refused twice. The build fails on them in the app's own code (`build/scripts/shared-state-check.php`, run by
+`stage-app.sh`: `app/`, `htdocs/`, `prebuilt/`; `vendor/` is listed, since libraries keep such code for the command line
+or as an unused option). At run time `putenv()`, `pfsockopen()` and the `*_pconnect()` functions are disabled and
+`mysqli`, `pgsql` and `odbc` refuse persistent connections (`settings.rs`, `default_settings`).

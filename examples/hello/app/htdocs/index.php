@@ -10,6 +10,14 @@ if (in_array(getenv('NOIRAPI_SELFTEST'), ['1', '2', '3'], true)) {
 
     return;
 }
+// CI (windows.yml): PHP ending the process itself in a release build, which has no console. A 16 MB limit makes the
+// hard limit 32 MB, and serialize() grows one string past it: PHP writes why to stderr and calls _exit(137).
+if (getenv('NOIRAPI_SELFTEST') === 'last-words') {
+    ini_set('memory_limit', '16M');
+    echo strlen(serialize(array_fill(0, 400, str_repeat('x', 100000))));
+
+    return;
+}
 
 $rows = [
     'PHP'          => PHP_VERSION . (PHP_ZTS ? ' ZTS' : ' NTS') . ' ' . PHP_OS_FAMILY . ', SAPI ' . PHP_SAPI,

@@ -14,6 +14,8 @@
 //! - CREATED 2026-11-28: `sapi.c` and its `build.rs` moved here from `noirapi-shell-php`, which linked `php8ts.dll`
 //!   into the exe (Windows loaded it before `main`).
 //! - CHANGES 2026-11-28: installed next to the exe, not in `php\`: it is the shell's native library, not PHP's.
+//! - CHANGES 2026-12-01: ABI 2, `stderr_to`: PHP's last words before it ends the process itself reach `php.log`.
+//! - CHANGES 2026-12-01: ABI 3, the body goes to the shell as PHP writes it (`nsp_request.write`), not in a buffer.
 
 // the whole crate is the C boundary: a table of the SAPI's functions
 #![allow(unsafe_code)]
@@ -21,7 +23,7 @@
 use std::ffi::{c_char, c_int, c_void};
 
 /// The version of [`Api`]: raised on every change to the table or to the structs its calls take.
-pub const ABI: u32 = 1;
+pub const ABI: u32 = 3;
 
 /// PHP's log messages: a buffer and its length, valid for the call.
 pub type LogFn = extern "C" fn(*const c_char, usize);
@@ -39,6 +41,8 @@ pub struct Api {
     pub handle: unsafe extern "C" fn(*const c_void, *mut c_void) -> c_int,
     pub response_free: unsafe extern "C" fn(*mut c_void),
     pub shutdown: unsafe extern "C" fn(),
+    /// stderr into this file (UTF-16 on Windows): what PHP says as it ends the process itself (ABI 2)
+    pub stderr_to: unsafe extern "C" fn(*const c_void) -> c_int,
 }
 
 unsafe extern "C" {
@@ -56,6 +60,7 @@ unsafe extern "C" {
     fn nsp_handle(request: *const c_void, response: *mut c_void) -> c_int;
     fn nsp_response_free(response: *mut c_void);
     fn nsp_shutdown();
+    fn nsp_stderr_to(path: *const c_void) -> c_int;
 }
 
 static API: Api = Api {
@@ -67,6 +72,7 @@ static API: Api = Api {
     handle: nsp_handle,
     response_free: nsp_response_free,
     shutdown: nsp_shutdown,
+    stderr_to: nsp_stderr_to,
 };
 
 /// The table of the SAPI's calls; it lives as long as the DLL (the shell never unloads it).

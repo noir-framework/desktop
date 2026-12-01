@@ -2,6 +2,43 @@
 
 ## Unreleased
 
+- **A big answer no longer has to fit in memory twice.** PHP's output was collected in `noirapi.dll` in a buffer
+  that doubled as it grew, then copied whole into the shell, and a handed-over file was read whole into memory. Now
+  PHP's output goes to the shell as it is written (`noirapi.dll`'s table is version 3); past 8 MB it continues in a
+  file in `temp\`, deleted as soon as it is open, so nothing is left behind even if the app is killed. A handed-over
+  file stays the open file it was checked from. On Linux the window gets such a body as it is read, so its size
+  never has to fit in memory; WebView2 takes an answer's bytes in memory, so on Windows it is read once, where it
+  used to be in memory two or three times. `Php::call` and services still get their bytes in `Response::body`.
+- **No `putenv()` and no persistent connections in an app.** The app runs on several PHP threads of one process:
+  `putenv()` changes the environment under every request at once (and races the GUI's threads on Linux and macOS),
+  and a persistent connection outlives its request, so one stopped by `max_execution_time` mid-command leaves its
+  reply for the thread's next request. `stage-app.sh` now runs `shared-state-check.php`, which fails the build on
+  `putenv()`, `pfsockopen()`, `*_pconnect()`, `->pconnect()`, `PDO::ATTR_PERSISTENT` or `STREAM_CLIENT_PERSISTENT`
+  in the app's own code (PHP's tokens, so comments and strings do not count) and lists them in `vendor/`. At run
+  time those functions are disabled and `mysqli`, `pgsql` and `odbc` refuse persistent connections. An app that sets
+  `disable_functions` itself keeps these names in its list. See `docs/php-threads.md`.
+- **Two `Host` lines no longer give PHP another host than the one checked.** Linux's loopback gate checked the first
+  `Host` line, and PHP's `$_SERVER['HTTP_HOST']` was the last. A request needs the start's token cookie anyway, so
+  this was not open to a web page, but the gate and PHP disagreed. Two `Host` lines are now a 400, and PHP gets the
+  first `Host` only on every platform.
+- **`php.log` says when a request waited for a free PHP thread.** A request's line had only its own time. With all
+  four threads on slow exports, a click waited half a minute and its line still said "12.0 ms". Now a wait of half a
+  second or more is on the line: "…, waited 8.3 s for a free thread".
+- **A file PHP hands over is sent as one version of it.** The shell took the size and the `ETag` from the path, then
+  opened it again to read. A report written again in between (a second click, another window) got the old
+  `Content-Length` with the new bytes, or a mix of the two. Now one handle gives the size, the tag and the bytes, and
+  a file cut while it is read is a 503, never a short answer. The tag has the modification time to the nanosecond: a
+  file rewritten in the same second with the same size kept its tag, so the window was told its old copy was still
+  good. A 304 goes only to `GET` and `HEAD`, and `If-Range` sends a part only of the version the window already has
+  (the whole new file otherwise), as PDF viewers expect.
+- **When PHP ends the app itself, `php.log` says why.** PHP 8.5 ends the whole process with `_exit` when one request
+  goes past its hard memory limit (twice `memory_limit`, so 1 GB at the default 512M) inside one call that grows a
+  string, as `serialize()` of a big array does (arrays, objects and most string functions get the usual "Allowed
+  memory size" fatal instead), or on a fatal error in an extension's request shutdown. It says why on
+  stderr first, and a Windows app has no console: the window vanished and `php.log` just stopped. stderr now goes to
+  `php.log` (`EmbedOptions::stderr_to_log`, on in an app; `noirapi.dll`'s table is version 2). And the next start's
+  log begins with "the previous run ended without stopping PHP …" and that run's last line, whenever a run started
+  PHP and then ended without "PHP stopped" or an "exit: …" note.
 - **Linux: messages the window cannot show are GTK dialogs.** They went only to stderr, so an app started from the
   menu showed nothing at all. Now the exe starts itself again as a GTK dialog (`NOIRAPI_ALERT`) with the app's name
   as its title. The texts name WebKitGTK and the `apt` command that repairs it, not WebView2 and Windows' Settings.
