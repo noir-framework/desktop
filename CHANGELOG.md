@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Signing in in the system browser.** An app's PHP answers with `X-Noirapi-Sign-In` (the authorization URL, with
+  `state` and the PKCE challenge) and `X-Noirapi-Sign-In-Return` (a path of the app). The shell listens once on
+  `127.0.0.1`, opens the URL in the system browser with `redirect_uri=http://127.0.0.1:<port>/cb`, refuses a
+  callback with another `state`, shows "you can close this tab", and sends the window to the return path with
+  `code`, `state` and `redirect_uri` (or `error`: `timeout` after 10 minutes, `cancelled` by a newer sign-in). The
+  device code way needs nothing of the shell; the app chooses (`docs/desktop-sign-in.md`, which also says where the
+  tokens are kept and how a server offers the device code safely).
 - **Every app gets sodium.** The build adds PHP's `sodium` extension (libsodium: signatures, sealed boxes, password
   hashing) to whatever an app's `PHP_EXTENSIONS` lists (`build/scripts/extensions.sh`, read by `build.sh`,
   `build-linux.sh`, `build-macos.sh` and CI), so a signed licence or lease can be checked in any app on the shell.
