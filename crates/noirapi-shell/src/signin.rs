@@ -25,10 +25,13 @@
 //! - CHANGES 2026-12-22: a sign-in replaced by a newer one ends without an answer. It sent the window back with
 //!   `error=cancelled`, over the newer one's page, and noirapi's client, which finishes a sign-in once, dropped the
 //!   newer one's `state`: a second try always failed.
+//! - CHANGES 2026-12-22: the browser's connections are answered side by side. Browsers open one ahead without using it,
+//!   and the callback waited up to 5 s behind it.
 
 use std::io::{Read as _, Write as _};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -41,6 +44,10 @@ pub const HEADER: &str = "X-Noirapi-Sign-In";
 pub const RETURN_HEADER: &str = "X-Noirapi-Sign-In-Return";
 /// How long the shell waits for the browser.
 pub const TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// How long a connection to the listener may take to send its request.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+/// How many connections to the listener are read at once; more wait to be accepted.
+const CONNECTIONS: usize = 16;
 /// The path of the redirect on the loopback listener.
 const CALLBACK_PATH: &str = "/cb";
 
@@ -210,22 +217,34 @@ fn wait(
     if listener.set_nonblocking(true).is_err() {
         return ended("server_error");
     }
+    // each connection on a thread of its own: a browser opens one ahead and leaves it idle, and the callback must not
+    // wait behind it. `names` counts them too: every thread holds one
+    let names = Arc::new((state.to_string(), app.to_string()));
+    let (found, answers) = mpsc::channel();
+    let mut pause = Duration::ZERO;
     loop {
+        // the answer wakes this up at once
+        let answer = answers.recv_timeout(pause);
         if replaced() {
             return None;
+        }
+        if let Ok(pairs) = answer {
+            return Some(pairs);
         }
         if Instant::now() >= deadline {
             return ended("timeout");
         }
-        match listener.accept() {
-            Ok((stream, _)) => {
-                // a newer one may have started while the browser was answered
-                if let Some(pairs) = serve(stream, state, app) {
-                    return (!replaced()).then_some(pairs);
+        pause = Duration::from_millis(100);
+        if Arc::strong_count(&names) <= CONNECTIONS
+            && let Ok((stream, _)) = listener.accept()
+        {
+            let (names, found) = (Arc::clone(&names), found.clone());
+            thread::spawn(move || {
+                if let Some(pairs) = serve(stream, &names.0, &names.1) {
+                    let _ = found.send(pairs);
                 }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(100)),
-            Err(_) => thread::sleep(Duration::from_millis(100)),
+            });
+            pause = Duration::ZERO;
         }
     }
 }
@@ -234,10 +253,12 @@ fn wait(
 /// page and `None`.
 fn serve(mut stream: TcpStream, state: &str, app: &str) -> Option<Vec<(String, String)>> {
     let _ = stream.set_nonblocking(false);
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_read_timeout(Some(REQUEST_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(REQUEST_TIMEOUT));
+    let started = Instant::now();
     let mut head = Vec::new();
     let mut buf = [0u8; 1024];
-    while !head.windows(4).any(|w| w == b"\r\n\r\n") && head.len() < 16 * 1024 {
+    while !head.windows(4).any(|w| w == b"\r\n\r\n") && head.len() < 16 * 1024 && started.elapsed() < REQUEST_TIMEOUT {
         match stream.read(&mut buf) {
             Ok(0) | Err(_) => break,
             Ok(n) => head.extend_from_slice(&buf[..n]),
@@ -389,6 +410,21 @@ mod tests {
             Some(vec![("code".to_string(), "xyz".to_string()), ("state".to_string(), "s1".to_string())])
         );
         assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err(), "the listener is closed");
+    }
+
+    #[test]
+    fn a_connection_the_browser_leaves_idle_does_not_hold_up_the_callback() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let waiting = thread::spawn(move || wait(&listener, "s1", "MyApp", Instant::now() + TIMEOUT, || false));
+        let idle = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        thread::sleep(Duration::from_millis(300));
+
+        let started = Instant::now();
+        assert!(get(port, "/cb?code=xyz&state=s1").starts_with("HTTP/1.1 200"));
+        assert!(waiting.join().unwrap().is_some());
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+        drop(idle);
     }
 
     #[test]
