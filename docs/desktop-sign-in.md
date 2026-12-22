@@ -41,7 +41,8 @@ X-Noirapi-Sign-In-Return: /sign-in/done
    /sign-in/done?error=access_denied&error_description=…&state=…
    ```
 
-   `error=timeout` after 10 minutes, `error=cancelled` when a newer sign-in starts (one at a time).
+   `error=timeout` after 10 minutes. One sign-in at a time: when a newer one starts, the one before it ends without
+   an answer (`php.log`: "sign-in: replaced by a newer one"), as PHP keeps only the newest `state`.
 5. PHP checks `state` against the one it kept, exchanges the code at the token endpoint with the PKCE verifier and
    that `redirect_uri`, and keeps the tokens.
 

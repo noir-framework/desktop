@@ -11,14 +11,20 @@
 //! 3. The browser comes back to `/cb` with `code` and `state` (or `error`). A `state` other than the one asked for is
 //!    refused and the shell waits on; the right one gets a page saying the tab can be closed, and the listener closes.
 //! 4. The window goes to the return path with `code`, `state` and `redirect_uri` (the token request must send the
-//!    same), or with `error` (and `error_description`): `error=timeout` after [`TIMEOUT`], `error=cancelled` when a
-//!    newer sign-in starts. PHP checks `state` against its own and exchanges the code with the PKCE verifier.
+//!    same), or with `error` (and `error_description`): `error=timeout` after [`TIMEOUT`]. PHP checks `state` against
+//!    its own and exchanges the code with the PKCE verifier.
+//!
+//! One sign-in at a time: a newer one ends the one before it without a word to the app. PHP keeps only the newest
+//! `state`, and an answer about the older one would use that up.
 //!
 //! The other way, the device code (RFC 8628), needs nothing of the shell: the app shows a code and a link, which
 //! opens in the browser as any outside link does. The app chooses (`docs/desktop-sign-in.md`).
 //!
 //! History:
 //! - CREATED 2026-12-01: the design in `docs/desktop-sign-in.md` (2026-11-29), built.
+//! - CHANGES 2026-12-22: a sign-in replaced by a newer one ends without an answer. It sent the window back with
+//!   `error=cancelled`, over the newer one's page, and noirapi's client, which finishes a sign-in once, dropped the
+//!   newer one's `state`: a second try always failed.
 
 use std::io::{Read as _, Write as _};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
@@ -38,7 +44,7 @@ pub const TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// The path of the redirect on the loopback listener.
 const CALLBACK_PATH: &str = "/cb";
 
-/// The sign-in that is waiting: a newer one ends the older (`error=cancelled`).
+/// The sign-in that is waiting: a newer one ends the older, which gives no answer.
 static CURRENT: AtomicU64 = AtomicU64::new(0);
 
 /// A sign-in PHP asked for.
@@ -167,8 +173,11 @@ pub fn begin(handle: &AppHandle<Wry>, label: &str, start: Start) -> Result<(), S
 
     let (handle, label) = (handle.clone(), label.to_string());
     thread::spawn(move || {
-        let pairs =
-            wait(&listener, &start.state, &app, Instant::now() + TIMEOUT, || CURRENT.load(Ordering::SeqCst) != me);
+        let replaced = || CURRENT.load(Ordering::SeqCst) != me;
+        let Some(pairs) = wait(&listener, &start.state, &app, Instant::now() + TIMEOUT, replaced) else {
+            noirapi_shell_php::embed::note("sign-in: replaced by a newer one");
+            return;
+        };
         let ended = pairs.iter().find(|(name, _)| name == "error").map_or("signed in", |(_, why)| why.as_str());
         noirapi_shell_php::embed::note(&format!("sign-in: {ended}"));
         let path = answer(&start.back, &pairs, &redirect);
@@ -187,30 +196,32 @@ pub fn begin(handle: &AppHandle<Wry>, label: &str, start: Start) -> Result<(), S
     Ok(())
 }
 
-/// Serves the listener until the browser brings our `state`, the deadline passes (`error=timeout`) or `cancelled`
-/// says a newer sign-in started (`error=cancelled`); returns the pairs for the app.
+/// Serves the listener until the browser brings our `state` or the deadline passes (`error=timeout`): the pairs for
+/// the app. `None` once `replaced` says a newer sign-in started: the app hears only of that one.
 fn wait(
     listener: &TcpListener,
     state: &str,
     app: &str,
     deadline: Instant,
-    cancelled: impl Fn() -> bool,
-) -> Vec<(String, String)> {
-    let ended = |why: &str| vec![("error".to_string(), why.to_string()), ("state".to_string(), state.to_string())];
+    replaced: impl Fn() -> bool,
+) -> Option<Vec<(String, String)>> {
+    let ended =
+        |why: &str| Some(vec![("error".to_string(), why.to_string()), ("state".to_string(), state.to_string())]);
     if listener.set_nonblocking(true).is_err() {
         return ended("server_error");
     }
     loop {
-        if cancelled() {
-            return ended("cancelled");
+        if replaced() {
+            return None;
         }
         if Instant::now() >= deadline {
             return ended("timeout");
         }
         match listener.accept() {
             Ok((stream, _)) => {
+                // a newer one may have started while the browser was answered
                 if let Some(pairs) = serve(stream, state, app) {
-                    return pairs;
+                    return (!replaced()).then_some(pairs);
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(100)),
@@ -375,20 +386,20 @@ mod tests {
         assert!(browser.starts_with("HTTP/1.1 200") && browser.contains("close this tab and go back to MyApp"));
         assert_eq!(
             waiting.join().unwrap(),
-            vec![("code".to_string(), "xyz".to_string()), ("state".to_string(), "s1".to_string())]
+            Some(vec![("code".to_string(), "xyz".to_string()), ("state".to_string(), "s1".to_string())])
         );
         assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err(), "the listener is closed");
     }
 
     #[test]
-    fn a_sign_in_ends_on_time_or_when_a_newer_one_starts() {
+    fn a_sign_in_ends_on_time_and_silently_when_a_newer_one_starts() {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let timeout = wait(&listener, "s1", "MyApp", Instant::now(), || false);
         assert_eq!(
             timeout,
-            vec![("error".to_string(), "timeout".to_string()), ("state".to_string(), "s1".to_string())]
+            Some(vec![("error".to_string(), "timeout".to_string()), ("state".to_string(), "s1".to_string())])
         );
-        let cancelled = wait(&listener, "s1", "MyApp", Instant::now() + TIMEOUT, || true);
-        assert_eq!(cancelled[0], ("error".to_string(), "cancelled".to_string()));
+        let replaced = wait(&listener, "s1", "MyApp", Instant::now() + TIMEOUT, || true);
+        assert_eq!(replaced, None, "the app hears nothing of it: an answer would use up the newer one's state");
     }
 }
