@@ -77,12 +77,13 @@ if [ -f "$OUT/composer.json" ]; then
     ' "$OUT" "$ROOT"
 
     echo "== composer install --no-dev"
+    # its deprecation notices are left out, never its failure (a script of the app's composer.json may be what failed,
+    # after vendor/ was written)
     (
-        cd "$OUT"
-        COMPOSER_MIRROR_PATH_REPOS=1 "$PHP_BIN" "$COMPOSER_BIN" install \
+        cd "$OUT" && COMPOSER_MIRROR_PATH_REPOS=1 "$PHP_BIN" "$COMPOSER_BIN" install \
             --no-dev --classmap-authoritative --no-interaction --no-progress --ignore-platform-req=ext-posix 2>&1 \
-            | grep -v -i 'deprecat' || true
-    )
+            | { grep -v -i 'deprecat' || true; }
+    ) || { echo "composer install failed" >&2; exit 1; }
     test -f "$OUT/vendor/autoload.php" || { echo "composer install failed" >&2; exit 1; }
 
     # a mirrored framework repo brings its own dev tree along. vendor/noirapi/framework MUST be a real directory

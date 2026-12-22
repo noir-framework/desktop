@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **A failed `composer install` fails the build.** `stage-app.sh` dropped its exit code while filtering its notices, and
+  only looked for `vendor/autoload.php`, which is there when one of the app's Composer scripts fails afterwards.
 - **An app's name may have a `&` in it.** "Smith & Co" became "Smith {{APP_NAME}} Co" on the loading page and in the
   staged config: the name was handed to `sed` as it is. It is now written as it is, and as HTML on the loading page.
 - **A form with a file that cannot be read says so.** When a picked file was deleted or locked before the shell had
