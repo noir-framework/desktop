@@ -6,7 +6,7 @@ are expectations to confirm first.
 
 **Done so far (2026-11-29, on GitHub's macOS runners, `.github/workflows/macos.yml`):**
 
-- PHP 8.5.13 thread-safe with the embed SAPI as `libphp.dylib`: `build/scripts/php-macos.sh` (Homebrew's libraries,
+- PHP 8.5.14 thread-safe with the embed SAPI as `libphp.dylib`: `build/scripts/php-macos.sh` (Homebrew's libraries,
   the Linux image's extensions).
 - The bridge and PHP are `libnoirapi.dylib` and `php/libphp.dylib` on macOS, and `RTLD_GLOBAL` is macOS's value
   (`embed.rs`).
@@ -118,7 +118,7 @@ after a POST, a multipart upload with a file, `fetch` with `FormData`, a downloa
 php.net has no macOS binaries, and Homebrew's PHP is NTS and linked to Homebrew's paths. Do what
 `build/docker/php-linux.Dockerfile` and `php-linux-pick.sh` do, natively:
 
-- the same pinned release (8.5.13, its SHA-256 from php.net), `--enable-zts --enable-embed=shared`, the same built-ins
+- the same pinned release (8.5.14, its SHA-256 from php.net), `--enable-zts --enable-embed=shared`, the same built-ins
   as the Linux build (copy its `./configure` line), the rest as shared extensions for `PHP_EXTENSIONS`;
 - `MACOSX_DEPLOYMENT_TARGET` set (the macOS equivalent of the glibc base: the build runs on that version and newer);
 - what macOS itself provides can be linked from the system (zlib, libxml2, libcurl, sqlite3, libiconv): nothing to

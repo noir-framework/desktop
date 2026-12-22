@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **PHP 8.5.14**, a security release (from 8.5.13). Among its fixes: OPcache's restart and compilation with several
+  threads, which is how the shell runs PHP, temporary files left behind by aborted requests, and memory errors in
+  mbstring, DOM, mysqlnd and PDO.
+- **Everything else is current too:** Rust 1.100.1, the Tauri CLI 2.13.1, cargo-xwin 0.25.0, every crate, Debian's base
+  images, the CI's actions, and the CA bundle of 2026-12-03. The build images have new tags and are built on first use.
 - **Tauri 2.13.1 and tao 0.38.0** (from 2.12.7 and 0.37.3). On Windows, tao's event loop could wait for ever for an event
   another thread was still sending, and a text field that opened the IME could end the app. An app's crate must pin the
   same versions (`tauri = "=2.13.1"`, `tauri-build = "=2.8.1"`), and Rust 1.92 is now the oldest that builds it.

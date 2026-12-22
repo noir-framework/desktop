@@ -3,7 +3,7 @@
 # no secrets.
 #
 # The macOS port is not finished (docs/macos-port.md), so this runs what works today and grows with it:
-#   1. PHP 8.5.13 thread-safe with the embed SAPI (build/scripts/php-macos.sh), cached
+#   1. PHP 8.5.14 thread-safe with the embed SAPI (build/scripts/php-macos.sh), cached
 #   2. rustfmt, clippy (warnings are errors) and the bridge (crates/noirapi-php) for aarch64-apple-darwin
 #   3. cargo test, the embedded-PHP tests included
 #   4. examples/hello as a .app (build/scripts/build-macos.sh) with every extension PHP was built with, their
@@ -29,8 +29,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  RUST_VERSION: 1.99.1 # as build/docker/tauri.Dockerfile
-  TAURI_CLI_VERSION: 2.12.6
+  RUST_VERSION: 1.100.1 # as build/docker/tauri.Dockerfile
+  TAURI_CLI_VERSION: 2.13.1
   CARGO_TERM_COLOR: always
 
 jobs:
@@ -39,11 +39,11 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: Cache PHP
         id: php-cache
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ~/php-zts
           key: php-zts-${{ runner.os }}-${{ runner.arch }}-macos-15-${{ hashFiles('build/scripts/php-macos.sh') }}

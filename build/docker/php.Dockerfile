@@ -7,8 +7,8 @@
 # copies php8ts.dll and the extensions an app asks for
 # (EXTENSIONS, with the DLLs they load) to /out:
 #
-#   docker build -t noirapi-desktop-php-win:8.5.13-ts -f build/docker/php.Dockerfile build/docker
-#   docker run --rm -e EXTENSIONS="pdo_sqlite mbstring" -v "$PWD/build/php-win:/out" noirapi-desktop-php-win:8.5.13-ts
+#   docker build -t noirapi-desktop-php-win:8.5.14-ts -f build/docker/php.Dockerfile build/docker
+#   docker run --rm -e EXTENSIONS="pdo_sqlite mbstring" -v "$PWD/build/php-win:/out" noirapi-desktop-php-win:8.5.14-ts
 #
 # The shell links against the same build's devel pack (tauri.Dockerfile: PHP_WIN_DEVEL_SHA256): bump both together.
 #
@@ -18,10 +18,10 @@
 # vcruntime140_1.dll, msvcp140.dll), present on current Windows 10/11.
 #
 # 2026-11-28: the thread-safe build instead of NTS, for PHP inside the shell.
-FROM debian:bookworm-20261123-slim
+FROM debian:bookworm-20261218-slim
 
-ARG PHP_VERSION=8.5.13
-ARG PHP_SHA256=792fe1553895ee98f9bc3c9d50c539910f7d0066676a6523207ca91429d4d475
+ARG PHP_VERSION=8.5.14
+ARG PHP_SHA256=4240f63b893efe5c1096a943ad15f2086423e6a72337d8087d33255b8fcc00c3
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl unzip \

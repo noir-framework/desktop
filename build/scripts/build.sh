@@ -56,8 +56,8 @@ if [ -z "$PUBLISHER" ] && [ -z "${STAGE_ONLY:-}" ]; then
     exit 1
 fi
 COPYRIGHT=${COPYRIGHT:-"Copyright © $(date +%Y) $PUBLISHER"}
-TAURI_IMAGE=noirapi-desktop-tauri:2.12.6-embed
-PHP_IMAGE=noirapi-desktop-php-win:8.5.13-ts
+TAURI_IMAGE=noirapi-desktop-tauri:2.13.1-embed
+PHP_IMAGE=noirapi-desktop-php-win:8.5.14-ts
 STAGE_IMAGE=noirapi-desktop-stage:8.5
 TARGET=x86_64-pc-windows-msvc
 HOST_IDS=(-e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)")

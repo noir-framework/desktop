@@ -4,7 +4,7 @@
 #   build/scripts/build-macos.sh <app desktop dir>     e.g. examples/hello, ../myapp/desktop
 #   PHP_PREFIX=~/php-zts                               the PHP of build/scripts/php-macos.sh (this default)
 #   SKIP_STAGE=1                                       reuse app.phar (only PHP and the shell again)
-#   TAURI="npx --yes @tauri-apps/cli@2.12.6"           the Tauri CLI (default: cargo tauri)
+#   TAURI="npx --yes @tauri-apps/cli@2.13.1"           the Tauri CLI (default: cargo tauri)
 #   PHP_EXTENSIONS="pdo_sqlite mbstring"              instead of desktop.conf's (CI builds hello with all of them)
 #   PUBLISHER=… COPYRIGHT=… APP_BUILD_X=… TAURI_CONFIG=… UNSEALED=1   as for build-linux.sh
 #

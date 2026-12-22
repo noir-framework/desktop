@@ -29,10 +29,10 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  RUST_VERSION: 1.99.1 # as build/docker/tauri.Dockerfile
-  TAURI_CLI_VERSION: 2.12.6
-  PHP_VERSION: 8.5.13 # as build/docker/php.Dockerfile and tauri.Dockerfile
-  PHP_DEVEL_SHA256: 771a2834aaa0ba1fd1385c7bc6df3c2873a294c0838e99a553f43208769ea744
+  RUST_VERSION: 1.100.1 # as build/docker/tauri.Dockerfile
+  TAURI_CLI_VERSION: 2.13.1
+  PHP_VERSION: 8.5.14 # as build/docker/php.Dockerfile and tauri.Dockerfile
+  PHP_DEVEL_SHA256: da2d07e48b939ce5a4623a5a938a7347abc7a869b402271f9c564d793494bb0e
   # the extensions the self-test uses, with the DLLs php-pick.sh adds for them
   # sodium is not listed: every app gets it (build/scripts/extensions.sh), and the self-test fails without it
   EXTENSIONS: openssl curl pdo_sqlite sqlite3 mbstring fileinfo zip gd intl
@@ -43,7 +43,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: PHP for Windows (php.Dockerfile, php-pick.sh)
         run: |
@@ -81,7 +81,7 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - uses: actions/download-artifact@v8
         with:
@@ -149,7 +149,7 @@ jobs:
           cargo build -p hello --locked
           Get-ChildItem target/debug -Name | Select-String -Pattern '^(hello\.exe|noirapi\.dll|app\.phar|php)$'
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         if: ${{ !cancelled() }}
         with:
           node-version: 24

@@ -22,10 +22,10 @@ fn bridge() -> PathBuf {
     if let Some(path) = std::env::var_os("NOIRAPI_PHP_BRIDGE") {
         return path.into();
     }
+    // <target>/<profile>/, above the folder cargo puts the test's exe in (deps/, since cargo 1.100 build/<package>/<hash>/)
     let exe = std::env::current_exe().unwrap();
-    let path = exe.parent().unwrap().parent().unwrap().join(BRIDGE_FILE);
-    assert!(path.is_file(), "{} is missing: cargo build -p noirapi-php first", path.display());
-    path
+    let found = exe.ancestors().skip(2).map(|dir| dir.join(BRIDGE_FILE)).find(|path| path.is_file());
+    found.unwrap_or_else(|| panic!("no {BRIDGE_FILE} above {}: cargo build -p noirapi-php first", exe.display()))
 }
 
 /// PHP for `root`: its script serializes 40 MB (from 100 KB of input) when the URI says so.

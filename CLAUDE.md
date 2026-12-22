@@ -33,7 +33,7 @@ A single test, or one crate (the gate's image and caches; the source is mounted 
 source build/scripts/limits.sh
 capped_run one-test -v "$PWD:/src:ro" -w /src \
     -v noirapi-desktop-cargo-registry:/usr/local/cargo/registry -v noirapi-desktop-gate-target:/target \
-    noirapi-desktop-tauri:2.12.6-embed bash -euc \
+    noirapi-desktop-tauri:2.13.1-embed bash -euc \
     'cargo build -p noirapi-php --locked && cargo test -p noirapi-shell-php --locked --test embed upload'
 ```
 

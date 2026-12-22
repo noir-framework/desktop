@@ -49,8 +49,8 @@ if [ -z "$PUBLISHER" ]; then
     exit 1
 fi
 COPYRIGHT=${COPYRIGHT:-"Copyright © $(date +%Y) $PUBLISHER"}
-PHP_IMAGE=noirapi-desktop-php-linux:8.5.13-ts
-TAURI_IMAGE=noirapi-desktop-tauri-linux:2.12.6
+PHP_IMAGE=noirapi-desktop-php-linux:8.5.14-ts
+TAURI_IMAGE=noirapi-desktop-tauri-linux:2.13.1
 HOST_IDS=(-e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)")
 
 image() { # name dockerfile

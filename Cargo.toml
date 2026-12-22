@@ -20,18 +20,18 @@ noirapi-shell-php = { path = "crates/noirapi-shell-php" }
 tauri = { version = "=2.13.1", features = [] }
 tauri-build = { version = "=2.8.1", features = [] }
 serde_json = "1.0.157"
-getrandom = "0.3"
+getrandom = "0.4.4"
 iana-time-zone = "0.1.65"
-cc = "1.11.3"
-sha2 = "0.10.9"
+cc = "1.15.0"
+sha2 = "0.11.3"
 # Linux: the app's pages over HTTP on loopback (noirapi-shell loopback.rs)
 tiny_http = "0.12"
 # Linux: the message box (noirapi-shell alert.rs); the version tauri already uses
 gtk = "0.19"
 # Windows: WebView2's policies in the registry (noirapi-shell guard.rs); already in the tree through tauri-build
 winreg = "0.56"
-# Windows: WebView2's listening ports (noirapi-shell guard.rs); already in the tree through winreg
-windows-sys = { version = "0.61", features = [
+# Windows: WebView2's listening ports (noirapi-shell guard.rs); already in the tree through tokio
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_NetworkManagement_IpHelper",
     "Win32_System_Diagnostics_ToolHelp",

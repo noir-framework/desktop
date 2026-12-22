@@ -32,8 +32,8 @@ env:
   # sodium is not listed: build-linux.sh adds it for every app (build/scripts/extensions.sh)
   EXTENSIONS: openssl curl pdo_sqlite sqlite3 mbstring fileinfo zip gd intl
   # as build/scripts/build-linux.sh
-  PHP_IMAGE: noirapi-desktop-php-linux:8.5.13-ts
-  TAURI_IMAGE: noirapi-desktop-tauri-linux:2.12.6
+  PHP_IMAGE: noirapi-desktop-php-linux:8.5.14-ts
+  TAURI_IMAGE: noirapi-desktop-tauri-linux:2.13.1
 
 jobs:
   linux:
@@ -41,7 +41,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: app.phar (stage-app.sh)
         run: |
@@ -54,7 +54,7 @@ jobs:
       # Docker), kept in GitHub's cache as one compressed `docker save` until their Dockerfiles change
       - name: Build images from the cache
         id: images
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/linux-images.tar.zst
           key: linux-images-${{ hashFiles('build/docker/php-linux.Dockerfile', 'build/docker/php-linux-pick.sh', 'build/docker/tauri-linux.Dockerfile') }}
@@ -77,7 +77,7 @@ jobs:
         run: docker save "$PHP_IMAGE" "$TAURI_IMAGE" | zstd -T0 -3 > ~/linux-images.tar.zst && ls -la ~/linux-images.tar.zst
 
       - if: steps.images.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ~/linux-images.tar.zst
           key: ${{ steps.images.outputs.cache-primary-key }}

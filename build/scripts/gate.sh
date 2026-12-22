@@ -21,7 +21,7 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/limits.sh"
 
 SHELL_REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-TAURI_IMAGE=noirapi-desktop-tauri:2.12.6-embed
+TAURI_IMAGE=noirapi-desktop-tauri:2.13.1-embed
 OUTDATED=${1:-}
 
 if ! docker image inspect "$TAURI_IMAGE" > /dev/null 2>&1; then

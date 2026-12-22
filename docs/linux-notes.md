@@ -129,7 +129,7 @@ docker run --rm --name "test-noirapi-desktop-linux-run-$(date +%H%M)" \
     --user "$(id -u):$(id -g)" \
     -v <out>:"/usr/lib/<productName>":ro -v <home>:/home/app -e HOME=/home/app \
     -v /tmp/.X11-unix:/tmp/.X11-unix -v /mnt/wslg:/mnt/wslg -e DISPLAY=:0 -e WAYLAND_DISPLAY=wayland-0 \
-    -e XDG_RUNTIME_DIR=/mnt/wslg/runtime-dir noirapi-desktop-tauri:2.12.6-embed "/usr/lib/<productName>/<bin>"
+    -e XDG_RUNTIME_DIR=/mnt/wslg/runtime-dir noirapi-desktop-tauri:2.13.1-embed "/usr/lib/<productName>/<bin>"
 ```
 
 `GDK_BACKEND=x11` makes the window an X11 one, which `xdotool` and ImageMagick's `import -window` can find and

@@ -2,16 +2,16 @@
 # cross-compilation from Linux": cargo-xwin downloads the MSVC CRT + Windows SDK libraries (accepting Microsoft's
 # licence) and links with clang/lld; makensis builds the installer (NSIS only: WiX/MSI needs Windows).
 #
-#   docker build -t noirapi-desktop-tauri:2.12.6-embed -f build/docker/tauri.Dockerfile build/docker
+#   docker build -t noirapi-desktop-tauri:2.13.1-embed -f build/docker/tauri.Dockerfile build/docker
 #
 # Every version is pinned; bump them together and rebuild. The build layers come first and the gate's tools after
 # them, so a change to the tools does not rebuild the toolchain.
 # trixie, not bookworm: Tauri's NSIS template includes Win\RestartManager.nsh, which bookworm's NSIS 3.08 lacks
 # (trixie has NSIS 3.11)
-FROM rust:1.99.1-slim-trixie
+FROM rust:1.100.1-slim-trixie
 
-ARG TAURI_CLI_VERSION=2.12.6
-ARG CARGO_XWIN_VERSION=0.24.2
+ARG TAURI_CLI_VERSION=2.13.1
+ARG CARGO_XWIN_VERSION=0.25.0
 
 # nsis: makensis; lld/llvm/clang: the MSVC-compatible toolchain cargo-xwin drives (clang-cl, lld-link, llvm-lib,
 # llvm-rc for the Windows resources: icon, version info, manifest)
@@ -32,7 +32,7 @@ RUN rustup target add x86_64-pc-windows-msvc \
 # The Rust gate (build/scripts/gate.sh): rustfmt + clippy, cargo-deny (advisories, licences, sources),
 # cargo-machete (unused dependencies), cargo-outdated. Tauri's Linux libraries (WebKitGTK, GTK) so the shell's
 # tests and a Linux clippy run here; php-cli for staging-time scripts.
-ARG CARGO_DENY_VERSION=0.22.1
+ARG CARGO_DENY_VERSION=0.22.3
 ARG CARGO_MACHETE_VERSION=0.10.1
 ARG CARGO_OUTDATED_VERSION=0.20.0
 RUN apt-get update \
@@ -53,8 +53,8 @@ RUN apt-get update \
 # PHP inside the shell (crates/noirapi-php/build.rs): for Windows, the official thread-safe build's
 # devel pack (headers, php8ts.lib), pinned by its sha256 from https://downloads.php.net/~windows/releases/releases.json
 # and bumped with build/docker/php.Dockerfile; for the Linux tests, Debian's NTS libphp and headers
-ARG PHP_WIN_VERSION=8.5.13
-ARG PHP_WIN_DEVEL_SHA256=771a2834aaa0ba1fd1385c7bc6df3c2873a294c0838e99a553f43208769ea744
+ARG PHP_WIN_VERSION=8.5.14
+ARG PHP_WIN_DEVEL_SHA256=da2d07e48b939ce5a4623a5a938a7347abc7a869b402271f9c564d793494bb0e
 RUN apt-get update \
  && apt-get install -y --no-install-recommends libphp8.4-embed php8.4-dev unzip \
  && rm -rf /var/lib/apt/lists/* \

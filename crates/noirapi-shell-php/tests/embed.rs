@@ -25,11 +25,10 @@ fn bridge() -> PathBuf {
     if let Some(path) = std::env::var_os("NOIRAPI_PHP_BRIDGE") {
         return path.into();
     }
-    // <target>/<profile>/deps/embed-<hash>
+    // <target>/<profile>/, above the folder cargo puts the test's exe in (deps/, since cargo 1.100 build/<package>/<hash>/)
     let exe = std::env::current_exe().unwrap();
-    let path = exe.parent().unwrap().parent().unwrap().join(BRIDGE_FILE);
-    assert!(path.is_file(), "{} is missing: cargo build -p noirapi-php first", path.display());
-    path
+    let found = exe.ancestors().skip(2).map(|dir| dir.join(BRIDGE_FILE)).find(|path| path.is_file());
+    found.unwrap_or_else(|| panic!("no {BRIDGE_FILE} above {}: cargo build -p noirapi-php first", exe.display()))
 }
 
 struct Fixture {
@@ -575,7 +574,7 @@ fn uploaded_files_arrive_byte_for_byte() {
     let received = json(&response);
     assert_eq!(received.as_array().map(Vec::len), Some(files.len()), "{received}");
     for ((name, content), got) in files.iter().zip(received.as_array().unwrap()) {
-        let sent = format!("{:x}", Sha256::digest(content));
+        let sent = noirapi_shell_php::integrity::to_hex(&Sha256::digest(content).into());
         assert_eq!(got["name"], *name);
         assert_eq!(got["error"], 0, "{name}");
         assert_eq!(got["size"], content.len(), "{name}");

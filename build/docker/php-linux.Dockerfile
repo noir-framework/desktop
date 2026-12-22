@@ -6,8 +6,8 @@
 # it copies libphp.so, the extensions an app asks for (EXTENSIONS) and the libraries they load to /out
 # (php-linux-pick.sh), each with an rpath into the app's own php/lib, so nothing is taken from the distribution:
 #
-#   docker build -t noirapi-desktop-php-linux:8.5.13-ts -f build/docker/php-linux.Dockerfile build/docker
-#   docker run --rm -e EXTENSIONS="pdo_sqlite mbstring" -v "$PWD/build/php-linux:/out" noirapi-desktop-php-linux:8.5.13-ts
+#   docker build -t noirapi-desktop-php-linux:8.5.14-ts -f build/docker/php-linux.Dockerfile build/docker
+#   docker run --rm -e EXTENSIONS="pdo_sqlite mbstring" -v "$PWD/build/php-linux:/out" noirapi-desktop-php-linux:8.5.14-ts
 #
 # The same version as the Windows image (php.Dockerfile): bump both together. Built in as on Windows (no .so):
 # bcmath, ctype, filter, iconv, dom, xml*, simplexml, session, zlib, phar, tokenizer, mysqlnd, Zend OPcache (always
@@ -16,10 +16,10 @@
 # app's exe needs as well, as long as the shell is built on a newer one.
 #
 # 2026-11-28: created, for the Linux build (Debian's libphp is not thread-safe and has no phar).
-FROM debian:bookworm-20261123-slim
+FROM debian:bookworm-20261218-slim
 
-ARG PHP_VERSION=8.5.13
-ARG PHP_SHA256=607602acaf0c3061818e9916ec44a058e8b3d43959a83862b9cd3ec7bf5b785f
+ARG PHP_VERSION=8.5.14
+ARG PHP_SHA256=1aa2b57cb65747377cb76c54c21780b6fb5b1906af431f8e2812e5ab3435e17e
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl xz-utils build-essential pkg-config patchelf \
