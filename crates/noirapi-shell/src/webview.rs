@@ -14,6 +14,7 @@
 //! - CHANGES 2026-11-28: [`NO_PREFETCH_SCRIPT`]: a page's speculation rules are taken out; their prefetch went to the
 //!   network, around the scheme, and a server on this PC (nginx) answered the app's `/` in the window.
 //! - CHANGES 2026-12-22: [`UPLOAD_SCRIPT`]: a slow copy of a picked file no longer replaces a file picked after it.
+//! - CHANGES 2026-12-22: [`UPLOAD_SCRIPT`]: a picked file that cannot be read leaves the input; its form was never sent.
 
 use std::path::Path;
 use std::sync::OnceLock;
@@ -443,7 +444,8 @@ pub const NO_PREFETCH_SCRIPT: &str = r"(() => {
 /// XHR alike, while the same bytes built in memory arrived whole (found 2026-11-29 in a real app; WebView2 157).
 /// - a file input's files are replaced by copies as soon as they are picked or dropped (`change`), so a plain form
 ///   submit sends the copies; a submit while a copy is still being made waits for it (`submit` event and
-///   `form.submit()`). A copy that ends after the user has picked another file, or the form was reset, is dropped;
+///   `form.submit()`). A copy that ends after the user has picked another file, or the form was reset, is dropped,
+///   and a file that cannot be read is taken out of the input;
 /// - a `FormData`, `File` or `Blob` body given to `fetch` or `XMLHttpRequest.send` is copied before it goes, and so is
 ///   a `Request` with a body.
 ///
@@ -516,6 +518,14 @@ pub const UPLOAD_SCRIPT: &str = r"(() => {
             files.forEach((file) => list.items.add(file));
             input.files = list.files;
             [...input.files].forEach((file) => copies.add(file));
+        }).catch((error) => {
+            // deleted or locked meanwhile: it could only be sent empty. The input is emptied, and the page told, so the
+            // form answers as with no file chosen
+            console.error('A picked file cannot be read:', error);
+            if (holds(input, picked)) {
+                input.value = '';
+                input.dispatchEvent(new Event('change', { bubbles: true }));
+            }
         }).finally(() => pending.delete(work));
         pending.add(work);
         return work;

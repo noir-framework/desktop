@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **A form with a file that cannot be read says so.** When a picked file was deleted or locked before the shell had
+  copied it (Windows), the form's button did nothing. The file now leaves the input and the page gets a `change`, so the
+  form answers as with no file chosen.
 - **`php.log` has dates and a size limit.** Its lines start with the date and time (UTC), not the time alone, for an app
   left open for days. At 10 MB it starts over and what it held is kept in `logs\php.older.log`: a warning in a loop
   could fill the disk. The note about a run that ended without stopping PHP works across that.
