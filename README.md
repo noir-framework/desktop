@@ -195,7 +195,8 @@ its `PRE_STAGE` such as an npm build, the phar) runs in one too (`build/docker/s
    spinner is on screen, sends the window to the app: `http://app.localhost/` (the `app`
    scheme). There is no TCP port, so no other program on the PC can reach the app, and no gate.
 5. Every request of the window goes to a free PHP thread, which runs `app.phar` once for it, as php-fpm would. Each
-   request is a line in `logs\php.log` (status, method, URI, time, peak memory), with PHP's own errors.
+   request is a line in `logs\php.log` (the date and time in UTC, status, method, URI, time, peak memory), with PHP's
+   own errors. At 10 MB the log starts over and what it held is kept in `logs\php.older.log`.
 6. A response with `X-Noirapi-File: <path>` and no body (noirapi's `Response::sendFile()` with config
    `send_file: {header: X-Noirapi-File}`) is answered by the shell from that file, if it is under `data\` or `temp\`:
    `Range` (206/416) and `If-Range`, `ETag`/`If-None-Match` (304 to a `GET` or `HEAD`), PHP's other headers kept.

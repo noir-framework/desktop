@@ -14,7 +14,8 @@
 //! - **Logs**: PHP's errors and one line per request (status, method, URI, time, peak memory, and the wait for a free
 //!   thread when it was long, [`WAIT_WORTH_NOTING`]) go to `logs\php.log`;
 //!   so does stderr ([`EmbedOptions::stderr_to_log`]), where PHP says why it ends the process itself. A run that ended
-//!   without stopping PHP is named in the next run's log.
+//!   without stopping PHP is named in the next run's log. At [`LOG_LIMIT`] the log starts over, and what it held is
+//!   kept in `logs\php.older.log`.
 //! - **Once per process**: PHP cannot be started a second time in the same process.
 //!
 //! The exe imports nothing of PHP. [`Php::start`] makes `php\` the DLL search folder (the extensions' DLLs are there),
@@ -41,6 +42,8 @@
 //!   `temp\` ([`FileBody`]), and a handed-over file stays a file: a 400 MB export was held in a buffer that doubled as
 //!   it grew (up to 512 MB), then copied whole, so twice over at least. The Linux window streams a file body; Windows' reads
 //!   it once ([`Response::in_memory`]), as WebView2 takes an answer's bytes in memory.
+//! - CHANGES 2026-12-22: `php.log`'s lines have the date, for an app left open for days, and its size a limit within a
+//!   run ([`LOG_LIMIT`]): one warning in a loop could fill the disk.
 
 use std::ffi::CString;
 use std::fmt::Write as _;
@@ -60,7 +63,12 @@ use crate::settings::{StartError, bundled_extensions, default_settings};
 /// Whether PHP was started in this process (it can be only once).
 static STARTED: AtomicBool = AtomicBool::new(false);
 /// `logs\php.log`, shared by every request thread and PHP's own log messages.
-static LOG: OnceLock<Mutex<File>> = OnceLock::new();
+static LOG: OnceLock<Mutex<LogFile>> = OnceLock::new();
+
+/// How big `php.log` grows before it starts over ([`LogFile::start_over`]).
+const LOG_LIMIT: u64 = 10 * 1024 * 1024;
+/// The first line of a log that started over: PHP's start is in the part before ([`ended_abruptly`]).
+const LOG_CONTINUED: &str = "log: continued; the lines before are in php.older.log";
 
 /// The file of the SAPI and PHP's import in `php\` ([`EmbedOptions::bridge`]).
 pub const BRIDGE_FILE: &str = if cfg!(windows) {
@@ -843,7 +851,7 @@ fn open_log(data: &DataDir, file: &Path) -> std::io::Result<()> {
         }
     }
     let handle = OpenOptions::new().create(true).append(true).open(file)?;
-    let _ = LOG.set(Mutex::new(handle));
+    let _ = LOG.set(Mutex::new(LogFile { file: handle, path: file.to_path_buf(), limit: LOG_LIMIT }));
     if let Some(last) = previous_end {
         log(&format!(
             "the previous run ended without stopping PHP (a crash, or the process was ended): see php.previous.log; \
@@ -858,7 +866,7 @@ fn open_log(data: &DataDir, file: &Path) -> std::io::Result<()> {
 /// [`Php`]'s "PHP stopped" nor one of the shell's "exit: …" notes. That is a crash, PHP's own `_exit` (its last words
 /// are the line, from stderr), or the process killed from outside.
 fn ended_abruptly(log: &str) -> Option<String> {
-    let started = log.lines().any(|line| line.contains("] PHP started:"));
+    let started = log.lines().any(|line| line.contains("] PHP started:") || line.ends_with(LOG_CONTINUED));
     let ended = log.lines().any(|line| line.ends_with("] PHP stopped") || line.contains("] exit: "));
     if !started || ended {
         return None;
@@ -868,13 +876,60 @@ fn ended_abruptly(log: &str) -> Option<String> {
     Some(last.chars().take(300).collect())
 }
 
-/// One line in `php.log`, with the time of day (UTC).
+/// One line in `php.log`, with the date and time (UTC).
 fn log(message: &str) {
-    let Some(file) = LOG.get() else { return };
-    let seconds = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs()) % 86_400;
-    let mut file = file.lock().unwrap_or_else(PoisonError::into_inner);
-    let _ =
-        writeln!(file, "[{:02}:{:02}:{:02}] {}", seconds / 3600, seconds / 60 % 60, seconds % 60, message.trim_end());
+    let Some(log) = LOG.get() else { return };
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    log.lock().unwrap_or_else(PoisonError::into_inner).line(now, message);
+}
+
+/// `php.log`, open for appending.
+struct LogFile {
+    file: File,
+    path: PathBuf,
+    /// the size at which it starts over
+    limit: u64,
+}
+
+impl LogFile {
+    /// Appends a line of `now` (seconds since 1970).
+    fn line(&mut self, now: u64, message: &str) {
+        // the file's own size: PHP's stderr goes to it too
+        let size = self.file.metadata().map_or(0, |meta| meta.len());
+        if size >= self.limit {
+            match self.start_over() {
+                Ok(()) => {
+                    let _ = writeln!(self.file, "[{}] {LOG_CONTINUED}", timestamp(now));
+                }
+                // it goes on as it is, and tries again only after as much again, not at every line
+                Err(_) => self.limit = size + LOG_LIMIT,
+            }
+        }
+        let _ = writeln!(self.file, "[{}] {}", timestamp(now), message.trim_end());
+    }
+
+    /// Keeps what the log holds in `php.older.log` (the one there goes) and empties it. Copied, not renamed: stderr
+    /// has the file open too, and on Windows a file the C runtime holds cannot be renamed. Both append, so both write
+    /// on at the new end.
+    fn start_over(&self) -> io::Result<()> {
+        fs::copy(&self.path, self.path.with_file_name("php.older.log"))?;
+        // a handle of its own: Windows does not let one opened for appending cut the file
+        OpenOptions::new().write(true).open(&self.path)?.set_len(0)
+    }
+}
+
+/// `seconds` since 1970 as `YYYY-MM-DD HH:MM:SS` (UTC).
+fn timestamp(seconds: u64) -> String {
+    // the civil date of a day number: years counted from March, so a leap day ends its year; 400 years have 146,097 days
+    let days = seconds / 86_400 + 719_468;
+    let (era, day) = (days / 146_097, days % 146_097);
+    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
+    let day = day - (365 * year + year / 4 - year / 100);
+    let month = (5 * day + 2) / 153;
+    let date = day - (153 * month + 2) / 5 + 1;
+    let (year, month) = (era * 400 + year + u64::from(month >= 10), if month < 10 { month + 3 } else { month - 9 });
+
+    format!("{year:04}-{month:02}-{date:02} {:02}:{:02}:{:02}", seconds / 3600 % 24, seconds / 60 % 60, seconds % 60)
 }
 
 /// The calls into `noirapi.dll` (`crates/noirapi-php`: `csrc/sapi.c` and PHP): the only unsafe code of the crate,
@@ -1262,8 +1317,42 @@ mod tests {
             None,
             "the shell ended it on purpose"
         );
+        let continued = format!("[10:06:00] {LOG_CONTINUED}\n[10:06:00] 200 GET / 3.1 ms, peak 2.0 MB\n");
+        assert!(ended_abruptly(&continued).is_some(), "PHP's start is in the part before");
         assert_eq!(ended_abruptly("[10:00:00] guard: …\n"), None, "PHP never started: that run said why itself");
         assert_eq!(ended_abruptly(&format!("{started}{}\n", "é".repeat(400))).map(|l| l.chars().count()), Some(300));
+    }
+
+    #[test]
+    fn log_lines_have_the_date_and_the_time() {
+        assert_eq!(timestamp(0), "1970-01-01 00:00:00");
+        assert_eq!(timestamp(951_782_399), "2000-02-28 23:59:59");
+        assert_eq!(timestamp(951_782_400), "2000-02-29 00:00:00");
+        assert_eq!(timestamp(1_798_761_599), "2026-12-31 23:59:59");
+        assert_eq!(timestamp(1_798_761_600), "2027-01-01 00:00:00");
+        assert_eq!(timestamp(4_107_542_400), "2100-03-01 00:00:00", "2100 has no leap day");
+    }
+
+    #[test]
+    fn a_full_log_starts_over_and_keeps_what_it_held() {
+        let dir = std::env::temp_dir().join(format!("noirapi-log-{}", crate::data::random_hex(4).unwrap()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("php.log");
+        let open = || OpenOptions::new().create(true).append(true).open(&path).unwrap();
+        // stderr's own handle on the file, as PHP has one
+        let mut stderr = open();
+        let mut log = LogFile { file: open(), path: path.clone(), limit: 100 };
+        log.line(0, &"x".repeat(100));
+        log.line(1, "after");
+        stderr.write_all(b"last words\n").unwrap();
+
+        let older = fs::read_to_string(dir.join("php.older.log")).unwrap();
+        assert_eq!(older, format!("[1970-01-01 00:00:00] {}\n", "x".repeat(100)));
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            format!("[1970-01-01 00:00:01] {LOG_CONTINUED}\n[1970-01-01 00:00:01] after\nlast words\n")
+        );
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

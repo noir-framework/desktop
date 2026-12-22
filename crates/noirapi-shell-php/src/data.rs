@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! <base>\data\    the app's database(s), uploaded files, secret.key; kept across versions
-//! <base>\logs\    Tracy, php.log (+ php.previous.log): PHP's errors and the shell's line per request
+//! <base>\logs\    Tracy, php.log (+ php.previous.log, php.older.log): PHP's errors and the shell's line per request
 //! <base>\temp\    work files; emptied when the build changes (temp\opcache also when app.phar does)
 //! ```
 //!

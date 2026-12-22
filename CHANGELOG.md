@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **`php.log` has dates and a size limit.** Its lines start with the date and time (UTC), not the time alone, for an app
+  left open for days. At 10 MB it starts over and what it held is kept in `logs\php.older.log`: a warning in a loop
+  could fill the disk. The note about a run that ended without stopping PHP works across that.
 - **A build's own `TAURI_CONFIG` no longer drops the installer's hooks.** One key under `bundle.windows.nsis` replaced all
   of the shell's installer settings, so that installer neither installed WebView2 nor cleared the old `php\`. The
   settings are now merged key by key, as Tauri does.
