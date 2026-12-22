@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **The file picked last is the one that is sent.** On Windows the shell copies a picked file into memory before it is
+  sent. When someone picked a big file and then a small one, the big file's copy ended later and took the small one's
+  place in the form, so the wrong file was uploaded; a form reset was undone the same way. A copy is now used only
+  while the input still holds the file it was made of.
 - **Signing in in the system browser.** An app's PHP answers with `X-Noirapi-Sign-In` (the authorization URL, with
   `state` and the PKCE challenge) and `X-Noirapi-Sign-In-Return` (a path of the app). The shell listens once on
   `127.0.0.1`, opens the URL in the system browser with `redirect_uri=http://127.0.0.1:<port>/cb`, refuses a

@@ -13,6 +13,7 @@
 //!   stay in the window ([`Target::Remote`]); the rest of that origin still goes to the PC's browser.
 //! - CHANGES 2026-11-28: [`NO_PREFETCH_SCRIPT`]: a page's speculation rules are taken out; their prefetch went to the
 //!   network, around the scheme, and a server on this PC (nginx) answered the app's `/` in the window.
+//! - CHANGES 2026-12-22: [`UPLOAD_SCRIPT`]: a slow copy of a picked file no longer replaces a file picked after it.
 
 use std::path::Path;
 use std::sync::OnceLock;
@@ -442,7 +443,7 @@ pub const NO_PREFETCH_SCRIPT: &str = r"(() => {
 /// XHR alike, while the same bytes built in memory arrived whole (found 2026-11-29 in a real app; WebView2 157).
 /// - a file input's files are replaced by copies as soon as they are picked or dropped (`change`), so a plain form
 ///   submit sends the copies; a submit while a copy is still being made waits for it (`submit` event and
-///   `form.submit()`);
+///   `form.submit()`). A copy that ends after the user has picked another file, or the form was reset, is dropped;
 /// - a `FormData`, `File` or `Blob` body given to `fetch` or `XMLHttpRequest.send` is copied before it goes, and so is
 ///   a `Request` with a body.
 ///
@@ -498,11 +499,19 @@ pub const UPLOAD_SCRIPT: &str = r"(() => {
     };
 
     const pending = new Set();
+    // the copies go into the input only while it still holds the files they were made of: a big file's copy can end
+    // after the user has picked another file or the form was reset
+    const holds = (input, files) => input.files.length === files.length
+        && files.every((file, i) => input.files[i] === file);
     const copyInput = (input) => {
-        if (!input.files || [...input.files].every(copied)) {
+        const picked = [...(input.files ?? [])];
+        if (picked.every(copied)) {
             return null;
         }
-        const work = Promise.all([...input.files].map(copy)).then((files) => {
+        const work = Promise.all(picked.map(copy)).then((files) => {
+            if (!holds(input, picked)) {
+                return;
+            }
             const list = new DataTransfer();
             files.forEach((file) => list.items.add(file));
             input.files = list.files;
@@ -536,7 +545,8 @@ pub const UPLOAD_SCRIPT: &str = r"(() => {
     HTMLFormElement.prototype.submit = function () {
         const waiting = ready(this);
         if (waiting) {
-            waiting.then(() => submitFirst.call(this));
+            // again from the start: another file may have been picked meanwhile
+            waiting.then(() => HTMLFormElement.prototype.submit.call(this));
             return;
         }
         return submitFirst.call(this);
@@ -585,6 +595,7 @@ mod tests {
             "document.addEventListener('submit'",
             "HTMLFormElement.prototype.submit = function",
             "input.files = list.files",
+            "if (!holds(input, picked))",
         ] {
             assert!(UPLOAD_SCRIPT.contains(hook), "{hook}");
         }
