@@ -15,7 +15,7 @@ settings and icons, and nothing else.
 - **Built on Linux**: Docker images cross-compile the Windows installer (Tauri 2, cargo-xwin, NSIS); the publisher is
   the app's, set at build time.
 
-Status: **0.1.0** (2026-11-28), Windows x64 only. See [CHANGELOG.md](CHANGELOG.md).
+Status: **0.2.0** (2026-12-01), Windows x64 only. See [CHANGELOG.md](CHANGELOG.md).
 
 ## How an app uses it
 
@@ -139,8 +139,8 @@ the install dir holds `noirapi.dll`, its `php\` `php8ts.dll`; the probe does not
 probe.exe <install dir> <data dir> <config> [--threads N] [--script FILE] [--setting k=v]... [--env K=V]... [PATH]...
 ```
 
-Every container these scripts run is capped at 4 CPUs, 8 GB of memory and 100 MB/s of disk I/O
-(`build/scripts/limits.sh`; image builds at 4 CPUs and 8 GB). Staging (the app's Composer install, `noirapi prebuild`,
+Every container these scripts run is capped at 4 CPUs, 4 GB of memory and 100 MB/s of disk I/O
+(`build/scripts/limits.sh`; image builds at 4 CPUs and 4 GB). Staging (the app's Composer install, `noirapi prebuild`,
 its `PRE_STAGE` such as an npm build, the phar) runs in one too (`build/docker/stage.Dockerfile`), as the host user. `dev-deploy.sh` closes the running app by PID, never by image name.
 
 ## Pieces
@@ -273,7 +273,7 @@ on uploads): the app's own port, a token made at each start as an `HttpOnly` coo
 `build/scripts/build-linux.sh <app desktop dir>` makes the app's .deb, compiled on Debian 12 (it runs on Debian 12+,
 Ubuntu 23.04+, current Fedora and Arch); `DEB_PACKAGE=<name>` in `desktop.conf` names the package. A real app was
 built, installed with apt and used this way in WSLg, sign-in and an upgrade with migrations included. Not done yet:
-Ubuntu 22.04 as the base, .rpm and AppImage, a test matrix over the distros, message boxes. Findings, the distro
+Ubuntu 22.04 as the base, .rpm and AppImage, a test matrix over the distros. Findings, the distro
 table and how to run and test a build in WSLg: [docs/linux-notes.md](docs/linux-notes.md).
 
 ## macOS (planned)
