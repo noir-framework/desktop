@@ -4,7 +4,14 @@
 //
 //   node cdp-picked-files.mjs <port> <file for fetch and XHR>... -- <file for the plain form>
 //
+// First it picks a big file and at once a small one: the shell copies picked files into memory (UPLOAD_SCRIPT), and the
+// big file's copy, ready later, must not take the small one's place.
+//
 // The page writes the results to its selftest.log; this prints what the page returned.
+import { mkdtempSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 const [port, ...rest] = process.argv.slice(2);
 const split = rest.indexOf('--');
 const picked = split < 0 ? rest : rest.slice(0, split);
@@ -76,14 +83,33 @@ const setFiles = async (selector, files) => {
     }
     await send('DOM.setFileInputFiles', { nodeId, files });
 };
+const evaluate = async (expression) => {
+    const { result, exceptionDetails } = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+    return result?.value ?? exceptionDetails;
+};
+
+const dir = mkdtempSync(join(tmpdir(), 'picked-'));
+const [big, small] = [join(dir, 'big.bin'), join(dir, 'small.txt')];
+writeFileSync(big, '');
+truncateSync(big, 200 * 1024 * 1024);
+writeFileSync(small, 'small');
+await setFiles('#picked', [big]);
+await setFiles('#picked', [small]);
+// 5 s: longer than the big file's copy takes
+const kept = await evaluate(`(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+    const name = [...document.getElementById('picked').files].map((file) => file.name).join();
+    await fetch('/selftest/report', { method: 'POST', body: JSON.stringify({
+        ok: name === 'small.txt', name: 'a file picked after a bigger one stays', detail: name }) });
+    return name;
+})()`);
+console.log('picked a big file, then a small one; the input has:', JSON.stringify(kept));
+await setFiles('#picked', []);
+rmSync(dir, { recursive: true, force: true });
+
 await setFiles('#picked', picked);
 if (formFile) {
     await setFiles('#form-file', [formFile]);
 }
-const result = await send('Runtime.evaluate', {
-    expression: 'window.selftestPicked()',
-    awaitPromise: true,
-    returnByValue: true,
-});
-console.log('selftestPicked():', JSON.stringify(result.result?.value ?? result.exceptionDetails ?? result));
+console.log('selftestPicked():', JSON.stringify(await evaluate('window.selftestPicked()')));
 socket.close();
