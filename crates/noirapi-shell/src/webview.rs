@@ -15,6 +15,8 @@
 //!   network, around the scheme, and a server on this PC (nginx) answered the app's `/` in the window.
 //! - CHANGES 2026-12-22: [`UPLOAD_SCRIPT`]: a slow copy of a picked file no longer replaces a file picked after it.
 //! - CHANGES 2026-12-22: [`UPLOAD_SCRIPT`]: a picked file that cannot be read leaves the input; its form was never sent.
+//! - CHANGES 2026-12-22: [`target`]: `https://app.localhost` and its other ports are refused like any other server on
+//!   this PC: WebView2 takes https there past the scheme handler, to whatever listens.
 
 use std::path::Path;
 use std::sync::OnceLock;
@@ -202,7 +204,7 @@ pub fn target(url: &Url) -> Target {
         return Target::App;
     }
     match url.scheme() {
-        "http" | "https" if host == Some(APP_HOST) || host == Some("tauri.localhost") => Target::App,
+        "http" if url.port().is_none() && (host == Some(APP_HOST) || host == Some("tauri.localhost")) => Target::App,
         SCHEME | "tauri" if host == Some("localhost") => Target::App,
         "about" | "data" | "blob" => Target::App,
         "http" | "https" if host.is_some_and(|host| !is_this_pc(host)) => Target::Outside,
@@ -662,6 +664,8 @@ mod tests {
         assert_eq!(target(&url("http://[::1]:8123/")), Target::Refused);
         assert_eq!(target(&url("http://127.0.0.2/")), Target::Refused);
         assert_eq!(target(&url("http://admin.localhost/")), Target::Refused);
+        assert_eq!(target(&url("https://app.localhost/")), Target::Refused, "not the scheme's: a server on this PC");
+        assert_eq!(target(&url("http://app.localhost:8080/")), Target::Refused, "another port");
         assert_eq!(target(&url("app://elsewhere/")), Target::Refused);
     }
 
