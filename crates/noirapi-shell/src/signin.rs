@@ -25,6 +25,8 @@
 //! - CHANGES 2026-12-22: a sign-in replaced by a newer one ends without an answer. It sent the window back with
 //!   `error=cancelled`, over the newer one's page, and noirapi's client, which finishes a sign-in once, dropped the
 //!   newer one's `state`: a second try always failed.
+//! - CHANGES 2026-12-22: the answer always goes to the app's own address. It went to the return path on whatever page the
+//!   window was on, which can be another site's (`ShellConfig::remote_pages`).
 //! - CHANGES 2026-12-22: the browser's connections are answered side by side. Browsers open one ahead without using it,
 //!   and the callback waited up to 5 s behind it.
 
@@ -192,7 +194,7 @@ pub fn begin(handle: &AppHandle<Wry>, label: &str, start: Start) -> Result<(), S
         let _ = handle.run_on_main_thread(move || {
             let window = target.get_webview_window(&label).or_else(|| target.get_webview_window("main"));
             if let Some(window) = window
-                && let Some(url) = window.url().ok().and_then(|now| now.join(&path).ok())
+                && let Ok(url) = crate::webview::app_url(&path).parse()
             {
                 let _ = window.navigate(url);
                 let _ = window.set_focus();
