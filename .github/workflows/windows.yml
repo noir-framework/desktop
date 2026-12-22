@@ -125,6 +125,8 @@ jobs:
               Select-String -Pattern '^test |test result|exit code|panicked'
           }
           cargo test -p noirapi-shell-php --locked --lib
+          # at once: the next command overwrites the exit code, and pwsh does not stop on a failed program
+          if ($LASTEXITCODE -ne 0) { throw 'the unit tests failed on Windows' }
           # PHP ending the process itself (its hard memory limit): its last words in php.log, the next run told
           cargo test -p noirapi-shell-php --locked --test last_words
           if ($LASTEXITCODE -ne 0) { throw "PHP's last words did not reach php.log" }
