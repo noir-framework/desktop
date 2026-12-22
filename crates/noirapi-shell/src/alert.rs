@@ -153,10 +153,10 @@ pub fn no_webview(app: &str, detail: &str) {
     let text = no_webview_text(app, detail, Engine::CURRENT);
     if Engine::CURRENT != Engine::WebView2 {
         show(app, &text, Buttons::Ok);
-    } else if show(app, &text, Buttons::OkCancel) {
-        if let Ok(url) = WEBVIEW2_SETUP.parse() {
-            crate::webview::open_outside(&url);
-        }
+    } else if show(app, &text, Buttons::OkCancel)
+        && let Ok(url) = WEBVIEW2_SETUP.parse()
+    {
+        crate::webview::open_outside(&url);
     }
 }
 

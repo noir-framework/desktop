@@ -45,7 +45,7 @@ pub const HEADER: &str = "X-Noirapi-Sign-In";
 /// The header with the app's path the window goes back to.
 pub const RETURN_HEADER: &str = "X-Noirapi-Sign-In-Return";
 /// How long the shell waits for the browser.
-pub const TIMEOUT: Duration = Duration::from_secs(10 * 60);
+pub const TIMEOUT: Duration = Duration::from_mins(10);
 /// How long a connection to the listener may take to send its request.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 /// How many connections to the listener are read at once; more wait to be accepted.

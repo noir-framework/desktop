@@ -7,7 +7,7 @@ members = ["crates/noirapi-shell", "crates/noirapi-shell-php", "crates/noirapi-p
 [workspace.package]
 version = "0.2.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.92"
 authors = ["deba12"]
 license = "MIT"
 repository = "https://github.com/noir-framework/desktop"
@@ -17,8 +17,8 @@ publish = false
 [workspace.dependencies]
 noirapi-shell = { path = "crates/noirapi-shell" }
 noirapi-shell-php = { path = "crates/noirapi-shell-php" }
-tauri = { version = "=2.12.7", features = [] }
-tauri-build = { version = "=2.7.6", features = [] }
+tauri = { version = "=2.13.1", features = [] }
+tauri-build = { version = "=2.8.1", features = [] }
 serde_json = "1.0.157"
 getrandom = "0.3"
 iana-time-zone = "0.1.65"
@@ -27,7 +27,7 @@ sha2 = "0.10.9"
 # Linux: the app's pages over HTTP on loopback (noirapi-shell loopback.rs)
 tiny_http = "0.12"
 # Linux: the message box (noirapi-shell alert.rs); the version tauri already uses
-gtk = "0.18"
+gtk = "0.19"
 # Windows: WebView2's policies in the registry (noirapi-shell guard.rs); already in the tree through tauri-build
 winreg = "0.56"
 # Windows: WebView2's listening ports (noirapi-shell guard.rs); already in the tree through winreg

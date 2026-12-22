@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Tauri 2.13.1 and tao 0.38.0** (from 2.12.7 and 0.37.3). On Windows, tao's event loop could wait for ever for an event
+  another thread was still sending, and a text field that opened the IME could end the app. An app's crate must pin the
+  same versions (`tauri = "=2.13.1"`, `tauri-build = "=2.8.1"`), and Rust 1.92 is now the oldest that builds it.
 - **A failed `composer install` fails the build.** `stage-app.sh` dropped its exit code while filtering its notices, and
   only looked for `vendor/autoload.php`, which is there when one of the app's Composer scripts fails afterwards.
 - **An app's name may have a `&` in it.** "Smith & Co" became "Smith {{APP_NAME}} Co" on the loading page and in the
