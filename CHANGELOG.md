@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **The window no longer freezes when two of the app's windows open seconds apart.** Three seconds after a window opens
+  a timer makes sure it is on screen. It asked the main thread about the window while it held a lock the main thread
+  takes when a page has loaded or a document window opens; when the two met, both waited for good.
 - **The file picked last is the one that is sent.** On Windows the shell copies a picked file into memory before it is
   sent. When someone picked a big file and then a small one, the big file's copy ended later and took the small one's
   place in the form, so the wrong file was uploaded; a form reset was undone the same way. A copy is now used only

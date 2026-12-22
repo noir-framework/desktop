@@ -70,6 +70,8 @@
 //!   mode there whatever the app's config says; debug builds leave it to the config.
 //! - CHANGES 2026-11-29: closing the main window ends the app: a document window still open (perhaps behind other
 //!   windows) kept the process running after the main window had gone.
+//! - CHANGES 2026-12-22: [`reveal`] asks a window nothing while it holds the lock on the cloaked windows: from its
+//!   timer's thread that could wait for the main thread while the main thread waited for the lock, for good.
 
 mod alert;
 // the registry check and the port watch run on Windows only (WebView2), GTK's on Linux; the tests run everywhere
@@ -870,15 +872,23 @@ fn reveal(window: &WebviewWindow<Wry>) {
     if window.label() == "main" {
         MAIN_ON_SCREEN.store(true, Ordering::SeqCst);
     }
-    let mut cloaked = CLOAKED.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(at) = cloaked.iter().position(|label| label == window.label()) {
-        cloaked.remove(at);
-        drop(cloaked);
+    if take_label(&CLOAKED, window.label()) {
         cloak(window, false);
     } else if window.is_visible().ok() == Some(false) {
-        drop(cloaked);
         let _ = window.show();
     }
+}
+
+/// Takes `label` out of `labels`: whether it was there. The lock is free again on return: off the main thread, asking
+/// a window anything (`is_visible`) waits for the main thread, which may itself be waiting for this lock.
+fn take_label(labels: &Mutex<Vec<String>>, label: &str) -> bool {
+    let mut labels = labels.lock().unwrap_or_else(PoisonError::into_inner);
+    let at = labels.iter().position(|other| other == label);
+    if let Some(at) = at {
+        labels.remove(at);
+    }
+
+    at.is_some()
 }
 
 /// Cloaks or uncloaks a window (DWM): a cloaked window counts as shown but is not drawn. `false` if that failed.
@@ -1153,6 +1163,15 @@ mod tests {
         let slow = startup_note(25.3, true);
         assert!(slow.starts_with("startup: PHP up 25.3 s after launch (slow: a desktop portal"));
         assert!(slow.contains("docs/linux-notes.md"));
+    }
+
+    #[test]
+    fn a_cloaked_window_is_taken_once_and_the_lock_is_free_again() {
+        let cloaked = Mutex::new(vec!["main".to_string(), "doc-1".to_string()]);
+        assert!(take_label(&cloaked, "main"));
+        assert!(cloaked.try_lock().is_ok(), "free while the window is asked: the main thread may want it");
+        assert!(!take_label(&cloaked, "main"), "once");
+        assert_eq!(*cloaked.lock().unwrap(), ["doc-1"]);
     }
 
     #[test]
