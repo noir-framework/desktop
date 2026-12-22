@@ -812,7 +812,10 @@ fn document_window(handle: &AppHandle, url: tauri::Url, behaviour: Behaviour) ->
         .on_document_title_changed(|window, title| {
             let _ = window.set_title(&title);
         });
-    let window = app_window(builder, handle, &label, behaviour).build().ok()?;
+    let window = app_window(builder, handle, &label, behaviour)
+        .build()
+        .inspect_err(|e| noirapi_shell_php::embed::note(&format!("window: a document window did not open: {e}")))
+        .ok()?;
     paint(&window, behaviour.page);
     present(&window);
 
