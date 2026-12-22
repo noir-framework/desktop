@@ -19,7 +19,7 @@ noirapi-shell = { path = "crates/noirapi-shell" }
 noirapi-shell-php = { path = "crates/noirapi-shell-php" }
 tauri = { version = "=2.12.7", features = [] }
 tauri-build = { version = "=2.7.6", features = [] }
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 getrandom = "0.3"
 iana-time-zone = "0.1.65"
 cc = "1.11.3"
