@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Closing the app always stops PHP or ends the process at once.** While a service was in a call to PHP, or PHP was
+  still starting or warming up, closing the window went on to a normal exit with a PHP thread inside a request, which
+  can leave a process with no window. The shell now waits for such a call too, up to 3 s, then ends the process; and
+  no service starts once the app is closing.
 - **The window no longer freezes when two of the app's windows open seconds apart.** Three seconds after a window opens
   a timer makes sure it is on screen. It asked the main thread about the window while it held a lock the main thread
   takes when a page has loaded or a document window opens; when the two met, both waited for good.

@@ -72,6 +72,8 @@
 //!   windows) kept the process running after the main window had gone.
 //! - CHANGES 2026-12-22: [`reveal`] asks a window nothing while it holds the lock on the cloaked windows: from its
 //!   timer's thread that could wait for the main thread while the main thread waited for the lock, for good.
+//! - CHANGES 2026-12-22: closing the app while a service is in a call, or while PHP starts or warms up, stops PHP or
+//!   ends the process at once ([`stop`]); it went on to a normal exit with a PHP thread inside a request.
 
 mod alert;
 // the registry check and the port watch run on Windows only (WebView2), GTK's on Linux; the tests run everywhere
@@ -353,7 +355,7 @@ impl ShellConfig {
     }
 }
 
-/// The running PHP (once it has started), stopped on exit.
+/// The running PHP (from its start, its warm-up included), stopped on exit.
 #[derive(Default)]
 struct PhpState(Mutex<Option<Arc<Php>>>);
 
@@ -372,6 +374,10 @@ pub const SERVICE_STOP_TIMEOUT: Duration = Duration::from_secs(2);
 /// The services of this launch, once PHP has started.
 #[derive(Default)]
 struct ServicesState(Mutex<Option<Services>>);
+
+/// Set when the app begins to end: a start still under way ([`start_php`]) warms nothing more up and starts no
+/// service. Read under [`ServicesState`]'s lock before the services start, so none starts after they were stopped.
+static EXITING: AtomicBool = AtomicBool::new(false);
 
 /// How long a window stays unseen at most while its first page loads ([`present`]).
 pub const REVEAL_TIMEOUT: Duration = Duration::from_secs(3);
@@ -520,6 +526,7 @@ pub fn run(config: ShellConfig, context: tauri::Context<Wry>) {
             handle.exit(0);
         }
         RunEvent::Exit => {
+            EXITING.store(true, Ordering::SeqCst);
             let services = handle.state::<ServicesState>().0.lock().unwrap_or_else(PoisonError::into_inner).take();
             if let Some(services) = services {
                 noirapi_shell_php::embed::note("exit: stopping the services");
@@ -553,18 +560,34 @@ fn watch_first_page(app: String) {
     });
 }
 
-/// Stops PHP: the last reference to it shuts it down once its threads finish their requests. A request that is still
-/// running after [`STOP_TIMEOUT`] is not waited for: the process ends at once ([`end_now`]).
+/// Stops PHP: it shuts down once its threads finish their requests. A request that is still running after
+/// [`STOP_TIMEOUT`], the window's or a service's, is not waited for: the process ends at once ([`end_now`]). So it does
+/// when PHP is not up: it may be starting on its thread this moment.
 fn stop(php: Option<Arc<Php>>) {
-    let Some(php) = php else { return };
+    let Some(php) = php else {
+        noirapi_shell_php::embed::note("exit: PHP was not up; ending the process");
+        end_now(0);
+    };
     let (done, wait) = mpsc::channel();
     thread::spawn(move || {
-        drop(php);
+        drop(sole(php));
         let _ = done.send(());
     });
     if wait.recv_timeout(STOP_TIMEOUT).is_err() {
         noirapi_shell_php::embed::note("exit: PHP did not stop in time; ending the process");
         end_now(0);
+    }
+}
+
+/// What `shared` holds, once nobody else holds it too: a service in a call, or the warm-up, keeps PHP until its answer
+/// is there. Dropping one reference among several would stop nothing.
+fn sole<T>(mut shared: Arc<T>) -> T {
+    loop {
+        match Arc::try_unwrap(shared) {
+            Ok(inner) => return inner,
+            Err(still) => shared = still,
+        }
+        thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -1101,19 +1124,27 @@ fn start_php(handle: &AppHandle, config: &ShellConfig) -> Result<String, StartEr
     if let Some(dropped) = DROPPED.get().filter(|dropped| !dropped.is_empty()) {
         noirapi_shell_php::embed::note(&format!("webview: a release build ignores {}", dropped.join(", ")));
     }
-    let paths: Vec<&str> = config.warm_up.iter().map(String::as_str).collect();
-    php.warm_up(&paths);
-
+    // known from here on, so that closing the window during the warm-up stops PHP too
     let php = Arc::new(php);
     *handle.state::<PhpState>().0.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&php));
-    if !services.is_empty() {
+    for path in &config.warm_up {
+        if EXITING.load(Ordering::SeqCst) {
+            break;
+        }
+        php.warm_up(&[path]);
+    }
+
+    let state = handle.state::<ServicesState>();
+    let mut state = state.0.lock().unwrap_or_else(PoisonError::into_inner);
+    if !services.is_empty() && !EXITING.load(Ordering::SeqCst) {
         let running = Services::new(&php, &token);
         for (name, service) in services {
             noirapi_shell_php::embed::note(&format!("service {name}: starting"));
             running.spawn(&name, service);
         }
-        *handle.state::<ServicesState>().0.lock().unwrap_or_else(PoisonError::into_inner) = Some(running);
+        *state = Some(running);
     }
+    drop(state);
 
     #[cfg(not(windows))]
     return Ok(loopback.entry("/"));
@@ -1172,6 +1203,17 @@ mod tests {
         assert!(cloaked.try_lock().is_ok(), "free while the window is asked: the main thread may want it");
         assert!(!take_label(&cloaked, "main"), "once");
         assert_eq!(*cloaked.lock().unwrap(), ["doc-1"]);
+    }
+
+    #[test]
+    fn php_is_stopped_only_when_nobody_else_holds_it() {
+        let php = Arc::new("php");
+        let service = Arc::clone(&php);
+        let (done, wait) = mpsc::channel();
+        thread::spawn(move || done.send(sole(php)));
+        assert!(wait.recv_timeout(Duration::from_millis(200)).is_err(), "a service's call still holds it");
+        drop(service);
+        assert_eq!(wait.recv_timeout(Duration::from_secs(5)), Ok("php"));
     }
 
     #[test]
