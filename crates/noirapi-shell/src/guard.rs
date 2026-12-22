@@ -10,7 +10,8 @@
 //!    and HKCU), which a process cannot take away from it, keep the app from starting, with a message naming the key.
 //! 3. Windows, [`watch_port`]: whatever opened it, a debugging port ends the app. WebView2's browser process, a
 //!    child of the app (`msedgewebview2.exe`), listens on no TCP port otherwise. (Chromium's `DevToolsActivePort` file
-//!    is no signal: WebView2 157 did not write it.) A debug build only notes the port in `php.log`.
+//!    is no signal: WebView2 157 did not write it.) It looks four times a second in the first minute, then every 3 s.
+//!    A debug build only notes the port in `php.log`.
 //! 4. Linux, [`block_gtk_inspector`]: GTK's inspector (`Ctrl+Shift+I`, `Ctrl+Shift+D` in any of the app's windows,
 //!    once the user's `org.gtk.Settings.Debug enable-inspector-keybinding` is on) does not open. It edits any object's
 //!    properties, the web view's `enable-developer-extras` too, which brings back the web inspector.
@@ -104,8 +105,12 @@ pub fn watch_code(own: Vec<String>, found: impl FnOnce(Vec<String>) + Send + 'st
 /// WebView2's browser process: the one of the app's child processes that would listen on a debugging port.
 pub const BROWSER_EXE: &str = "msedgewebview2.exe";
 
-/// How often [`watch_port`] looks.
-const WATCH_EVERY: Duration = Duration::from_millis(250);
+/// How often [`watch_port`] looks, `watched` after it began: closely while WebView2's browser starts, when a switch it
+/// was given opens the port, then seldom: each look lists every process and listening port of the PC.
+#[must_use]
+pub fn watch_pause(watched: Duration) -> Duration {
+    if watched < Duration::from_secs(60) { Duration::from_millis(250) } else { Duration::from_secs(3) }
+}
 
 /// The variables among `names` a release build removes ([`drop_env`]): WebView2's own (`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`,
 /// `WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER`, `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`, `WEBVIEW2_USER_DATA_FOLDER`, …) and
@@ -218,17 +223,18 @@ pub fn debugging_ports(listening: &[Listener], processes: &[Process], app: u32) 
 }
 
 /// Calls `found` once, with the first debugging port of WebView2's browser ([`debugging_ports`]); looks every
-/// [`WATCH_EVERY`] until then.
+/// [`watch_pause`] until then.
 #[cfg(windows)]
 pub fn watch_port(found: impl FnOnce(Listener) + Send + 'static) {
     std::thread::spawn(move || {
         let app = std::process::id();
+        let began = std::time::Instant::now();
         loop {
             if let Some(&port) = debugging_ports(&win::listening(), &win::processes(), app).first() {
                 found(port);
                 return;
             }
-            std::thread::sleep(WATCH_EVERY);
+            std::thread::sleep(watch_pause(began.elapsed()));
         }
     });
 }
@@ -377,6 +383,13 @@ pub fn block_gtk_inspector() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_port_watch_looks_closely_at_first_then_seldom() {
+        assert_eq!(watch_pause(Duration::ZERO), Duration::from_millis(250));
+        assert_eq!(watch_pause(Duration::from_secs(59)), Duration::from_millis(250));
+        assert_eq!(watch_pause(Duration::from_secs(60)), Duration::from_secs(3));
+    }
 
     #[test]
     fn release_builds_drop_the_web_views_and_gtks_switches_and_debug_builds_keep_them() {
