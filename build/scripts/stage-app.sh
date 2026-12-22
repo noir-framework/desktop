@@ -25,6 +25,8 @@ set -euo pipefail
 
 SHELL_REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 DESKTOP=$(cd "${1:?usage: stage-app.sh <app desktop dir>}" && pwd)
+# shellcheck source=app-name.sh
+source "$SHELL_REPO/build/scripts/app-name.sh"
 # shellcheck source=/dev/null
 source "$DESKTOP/desktop.conf"
 ROOT=$(cd "$DESKTOP/${APP_ROOT:?desktop.conf: APP_ROOT}" && pwd)
@@ -117,7 +119,7 @@ APP_NAME=$("$PHP_BIN" -r 'echo json_decode(file_get_contents($argv[1]), true)["p
 TEMPLATE="$DESKTOP/templates/${CONFIG_NAME:?desktop.conf: CONFIG_NAME}.neon.tpl"
 if [ -f "$TEMPLATE" ]; then
     mkdir -p "$OUT/app/config"
-    sed "s/{{APP_NAME}}/$APP_NAME/" "$TEMPLATE" > "$OUT/app/config/$CONFIG_NAME.neon"
+    with_app_name "$APP_NAME" "$TEMPLATE" > "$OUT/app/config/$CONFIG_NAME.neon"
 fi
 
 if [ -n "${POST_STAGE:-}" ]; then

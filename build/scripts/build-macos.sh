@@ -40,6 +40,8 @@ if [ "$ENV_EXTENSIONS" != unset ]; then
 fi
 # shellcheck source=extensions.sh
 source "$(dirname "${BASH_SOURCE[0]}")/extensions.sh"
+# shellcheck source=app-name.sh
+source "$(dirname "${BASH_SOURCE[0]}")/app-name.sh"
 PHP_EXTENSIONS=$(with_baseline_extensions ${PHP_EXTENSIONS:-})
 if [ -z "$PUBLISHER" ]; then
     echo "no publisher: set PUBLISHER in $DESKTOP/desktop.conf or in the environment" >&2
@@ -167,7 +169,7 @@ mkdir -p "$BUILD/frontend"
 if [ -f "$DESKTOP/frontend/index.html" ]; then
     cp -a "$DESKTOP/frontend/." "$BUILD/frontend/"
 else
-    sed "s/{{APP_NAME}}/$APP_NAME/g" "$SHELL_REPO/build/templates/frontend/index.html" > "$BUILD/frontend/index.html"
+    with_app_name "$APP_NAME" "$SHELL_REPO/build/templates/frontend/index.html" html > "$BUILD/frontend/index.html"
 fi
 if [ ! -f "$DESKTOP/src-tauri/icons/32x32.png" ]; then
     echo "== icons from assets/icon-source.png"

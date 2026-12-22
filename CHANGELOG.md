@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **An app's name may have a `&` in it.** "Smith & Co" became "Smith {{APP_NAME}} Co" on the loading page and in the
+  staged config: the name was handed to `sed` as it is. It is now written as it is, and as HTML on the loading page.
 - **A form with a file that cannot be read says so.** When a picked file was deleted or locked before the shell had
   copied it (Windows), the form's button did nothing. The file now leaves the input and the page gets a `change`, so the
   form answers as with no file chosen.

@@ -44,6 +44,8 @@ ENV_COPYRIGHT=${COPYRIGHT:-}
 source "$DESKTOP/desktop.conf"
 # shellcheck source=extensions.sh
 source "$(dirname "${BASH_SOURCE[0]}")/extensions.sh"
+# shellcheck source=app-name.sh
+source "$(dirname "${BASH_SOURCE[0]}")/app-name.sh"
 PHP_EXTENSIONS=$(with_baseline_extensions ${PHP_EXTENSIONS:-})
 # the build's test- containers carry the app's name (limits.sh)
 LIMITS_PROJECT=${BIN_NAME:-app}
@@ -105,7 +107,7 @@ mkdir -p "$DESKTOP/build/frontend" "$DESKTOP/build/windows"
 if [ -f "$DESKTOP/frontend/index.html" ]; then
     cp -a "$DESKTOP/frontend/." "$DESKTOP/build/frontend/"
 else
-    sed "s/{{APP_NAME}}/$APP_NAME/g" "$SHELL_REPO/build/templates/frontend/index.html" > "$DESKTOP/build/frontend/index.html"
+    with_app_name "$APP_NAME" "$SHELL_REPO/build/templates/frontend/index.html" html > "$DESKTOP/build/frontend/index.html"
 fi
 cp "$SHELL_REPO/build/templates/windows/hooks.nsh" "$DESKTOP/build/windows/hooks.nsh"
 
