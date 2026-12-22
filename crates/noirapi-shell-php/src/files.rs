@@ -4,8 +4,8 @@
 //!
 //! - Only a regular file inside one of the allowed roots (the writable root's `data\` and `temp\`), after resolving
 //!   `..`, links and junctions; anything else is a 404, and the reason goes to the log.
-//! - `Range: bytes=…` (one range) gets a 206 with that part (PDF viewers ask for parts), an impossible one a 416;
-//!   several ranges get the whole file.
+//! - `Range: bytes=…` (one range) gets a `GET` a 206 with that part (PDF viewers ask for parts), one past the end a
+//!   416; several ranges, or a header that is no byte range, get the whole file.
 //! - An `ETag` (size and modification time, to the nanosecond); `If-None-Match` with it gets a `GET` or `HEAD` a 304,
 //!   and `If-Range` sends the asked part only while the file still has that tag (the whole file otherwise).
 //! - The file is opened once: its size, its tag and the bytes sent all come from that one handle, so a file PHP
@@ -21,6 +21,8 @@
 //!   open); the tag to the nanosecond (a file rewritten in the same second with the same size kept its tag, and a 304
 //!   kept the old one in the window); 304 only for `GET` and `HEAD`; `If-Range`. The answer is the open file, not
 //!   its bytes read into memory (a 2 GB file took 2 GB, and more on its way to the window).
+//! - CHANGES 2026-12-22: a `Range` that is malformed, of another unit or not on a `GET` is ignored, as HTTP says (RFC
+//!   9110, 14.2); it got a 416.
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -86,18 +88,21 @@ fn send(file: File, response: Response, request: &Request) -> Result<Response, R
     }
 
     // a part of the version the window has, or the whole file: If-Range with another tag (or a date) means it changed
-    let range = request.header("Range").filter(|_| request.header("If-Range").is_none_or(|tag| tag.trim() == etag));
-    match range.map(|range| byte_range(range, len)) {
-        Some(Some((start, end))) => {
+    let range = request
+        .header("Range")
+        .filter(|_| request.method.eq_ignore_ascii_case("GET"))
+        .filter(|_| request.header("If-Range").is_none_or(|tag| tag.trim() == etag));
+    match range.map_or(Asked::Whole, |range| byte_range(range, len)) {
+        Asked::Part(start, end) => {
             headers.push(("Content-Range".into(), format!("bytes {start}-{end}/{len}")));
             headers.push(("Content-Length".into(), (end - start + 1).to_string()));
-            Ok(answer(206, headers, (!head).then_some((start, end - start + 1))))
+            Ok(answer(206, headers, Some((start, end - start + 1))))
         }
-        Some(None) if len > 0 && !is_multi(request) => {
+        Asked::PastTheEnd => {
             headers.push(("Content-Range".into(), format!("bytes */{len}")));
             Ok(answer(416, headers, None))
         }
-        _ => {
+        Asked::Whole => {
             headers.push(("Content-Length".into(), len.to_string()));
             Ok(answer(response.status, headers, (!head).then_some((0, len))))
         }
@@ -122,31 +127,37 @@ fn allowed(named: &Path, roots: &[PathBuf]) -> Result<PathBuf, Refused> {
     if inside { Ok(file) } else { Err(Refused::Outside) }
 }
 
-fn is_multi(request: &Request) -> bool {
-    request.header("Range").is_some_and(|range| range.contains(','))
+/// What a `Range` header asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    /// the first and the last byte
+    Part(u64, u64),
+    /// a byte range the file has nothing of
+    PastTheEnd,
+    /// several ranges, another unit, or no range at all: the header is ignored
+    Whole,
 }
 
-/// The first and last byte of a single `bytes=` range within `len` bytes; `None` when it is not one satisfiable
-/// range (several ranges, another unit, past the end).
-fn byte_range(header: &str, len: u64) -> Option<(u64, u64)> {
-    let spec = header.trim().strip_prefix("bytes=")?.trim();
-    if spec.contains(',') || len == 0 {
-        return None;
-    }
-    let (first, last) = spec.split_once('-')?;
-    let (first, last) = (first.trim(), last.trim());
-    if first.is_empty() {
+/// What `header` asks of a file of `len` bytes. An empty file is always sent whole.
+fn byte_range(header: &str, len: u64) -> Asked {
+    match span(header) {
+        Some(_) if len == 0 => Asked::Whole,
         // the last N bytes
-        let suffix: u64 = last.parse().ok()?;
-        if suffix == 0 {
-            return None;
-        }
-        return Some((len.saturating_sub(suffix), len - 1));
+        Some((None, Some(0))) => Asked::PastTheEnd,
+        Some((None, Some(suffix))) => Asked::Part(len.saturating_sub(suffix), len - 1),
+        Some((Some(start), _)) if start >= len => Asked::PastTheEnd,
+        Some((Some(start), end)) => Asked::Part(start, end.unwrap_or(len - 1).min(len - 1)),
+        Some((None, None)) | None => Asked::Whole,
     }
-    let start: u64 = first.parse().ok()?;
-    let end = if last.is_empty() { len - 1 } else { last.parse::<u64>().ok()?.min(len - 1) };
+}
 
-    (start <= end && start < len).then_some((start, end))
+/// The numbers of a single `bytes=<first>-<last>`, either of them absent; `None` when it is not one, or runs backwards.
+fn span(header: &str) -> Option<(Option<u64>, Option<u64>)> {
+    let (first, last) = header.trim().strip_prefix("bytes=")?.split_once('-')?;
+    let number = |text: &str| if text.trim().is_empty() { Ok(None) } else { text.trim().parse::<u64>().map(Some) };
+    let (first, last) = (number(first).ok()?, number(last).ok()?);
+
+    (first.is_none() || last.is_none() || first <= last).then_some((first, last))
 }
 
 #[cfg(test)]
@@ -254,16 +265,32 @@ mod tests {
 
     #[test]
     fn single_byte_ranges_are_read_as_http_says() {
-        assert_eq!(byte_range("bytes=0-99", 1000), Some((0, 99)));
-        assert_eq!(byte_range("bytes=900-", 1000), Some((900, 999)));
-        assert_eq!(byte_range("bytes=-100", 1000), Some((900, 999)));
-        assert_eq!(byte_range("bytes=-5000", 1000), Some((0, 999)));
-        assert_eq!(byte_range("bytes=990-5000", 1000), Some((990, 999)), "the end is cut to the file");
-        assert_eq!(byte_range("bytes=1000-", 1000), None, "past the end");
-        assert_eq!(byte_range("bytes=5-1", 1000), None);
-        assert_eq!(byte_range("bytes=0-1,5-6", 1000), None, "several ranges: the whole file");
-        assert_eq!(byte_range("items=0-1", 1000), None);
-        assert_eq!(byte_range("bytes=-0", 1000), None);
-        assert_eq!(byte_range("bytes=0-0", 0), None);
+        assert_eq!(byte_range("bytes=0-99", 1000), Asked::Part(0, 99));
+        assert_eq!(byte_range("bytes=900-", 1000), Asked::Part(900, 999));
+        assert_eq!(byte_range("bytes=-100", 1000), Asked::Part(900, 999));
+        assert_eq!(byte_range("bytes=-5000", 1000), Asked::Part(0, 999));
+        assert_eq!(byte_range("bytes=990-5000", 1000), Asked::Part(990, 999), "the end is cut to the file");
+        assert_eq!(byte_range("bytes=1000-", 1000), Asked::PastTheEnd);
+        assert_eq!(byte_range("bytes=-0", 1000), Asked::PastTheEnd);
+        for ignored in ["bytes=0-1,5-6", "items=0-1", "bytes=5-1", "bytes=a-b", "bytes=-", "bytes=5", ""] {
+            assert_eq!(byte_range(ignored, 1000), Asked::Whole, "{ignored}");
+        }
+        assert_eq!(byte_range("bytes=0-0", 0), Asked::Whole);
+    }
+
+    #[test]
+    fn a_range_that_is_none_gets_the_whole_file_and_only_a_get_gets_a_part() {
+        let (dir, file) = report();
+        for (method, range, status) in [
+            ("GET", "bytes=10-19", 206),
+            ("GET", "bytes=100-", 416),
+            ("GET", "bytes=5-1", 200),
+            ("GET", "items=0-1", 200),
+            ("HEAD", "bytes=10-19", 200),
+            ("POST", "bytes=10-19", 200),
+        ] {
+            assert_eq!(ask(method, &[("Range", range)], &file, &dir).status, status, "{method} {range}");
+        }
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
