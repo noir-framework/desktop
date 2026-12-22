@@ -10,6 +10,7 @@
 # | PHPUnit             | cargo test (noirapi-shell-php's tests run real PHP: Debian's libphp)       |
 # | composer audit      | cargo deny check (advisories, licences, bans, sources: deny.toml)          |
 # | unused dependencies | cargo machete                                                              |
+# | build scripts       | tauri-config-test.php (the installer settings: whose win)                  |
 #
 # The source is copied into the container, so nothing is written to the repo. The example app needs what its build
 # would make (a build id, the loading page, icons); placeholders stand in for those, and its bundle resources (PHP,
@@ -55,6 +56,7 @@ capped_run gate \
         # libnoirapi.so for the embedded-PHP tests (tests/embed.rs loads it as the shell loads noirapi.dll)
         step cargo build -p noirapi-php --locked
         step cargo test --workspace --locked
+        step php build/scripts/tauri-config-test.php
         step cargo deny --locked check
         step cargo machete
         if [ "$OUTDATED" = "--outdated" ]; then

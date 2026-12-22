@@ -25,27 +25,45 @@ if (!$app instanceof stdClass) {
 }
 $windows = $app->bundle->windows ?? new stdClass();
 
-// the installer every app gets (build/templates/windows/hooks.nsh: the WebView2 check, php\ cleared on update)
-$nsis = [
-    'installMode' => 'currentUser',
-    'languages' => ['English'],
-    'displayLanguageSelector' => false,
-    'installerHooks' => '../build/windows/hooks.nsh',
-];
-$config = [
-    'bundle' => [
-        'windows' => [
+$user = json_decode((string) getenv('USER_TAURI_CONFIG') ?: '{}', false);
+if (!$user instanceof stdClass) {
+    fwrite(STDERR, "tauri-config.php: TAURI_CONFIG is not a JSON object\n");
+    exit(1);
+}
+
+$config = (object) [
+    'bundle' => (object) [
+        'windows' => (object) [
             // the hooks install WebView2 when it is missing: Tauri's own step cannot download over HTTPS from a Linux
             // build (Debian's NSISdl) and takes 0.0.0.0 for installed
-            'webviewInstallMode' => $windows->webviewInstallMode ?? ['type' => 'skip'],
-            'nsis' => (object) array_merge($nsis, (array) ($windows->nsis ?? [])),
+            'webviewInstallMode' => $windows->webviewInstallMode ?? (object) ['type' => 'skip'],
+            // the installer every app gets (build/templates/windows/hooks.nsh: the WebView2 check, php\ cleared on update)
+            'nsis' => merge((object) [
+                'installMode' => 'currentUser',
+                'languages' => ['English'],
+                'displayLanguageSelector' => false,
+                'installerHooks' => '../build/windows/hooks.nsh',
+            ], $windows->nsis ?? new stdClass()),
         ],
         'publisher' => (string) getenv('PUBLISHER'),
         'copyright' => (string) getenv('COPYRIGHT'),
     ],
 ];
 
-$user = json_decode((string) getenv('USER_TAURI_CONFIG') ?: '{}', true);
-$config = array_replace_recursive($config, is_array($user) ? $user : []);
+echo json_encode(merge($config, $user), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
 
-echo json_encode($config, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+/**
+ * $over on top of $base, key by key at every depth, as Tauri merges a config (JSON merge patch): an object is merged,
+ * anything else, a list too, replaces what was there. A null stays: Tauri takes the key out.
+ */
+function merge(stdClass $base, stdClass $over): stdClass
+{
+    $merged = clone $base;
+    foreach (get_object_vars($over) as $key => $value) {
+        $key = (string) $key;
+        $below = $merged->{$key} ?? null;
+        $merged->{$key} = $below instanceof stdClass && $value instanceof stdClass ? merge($below, $value) : $value;
+    }
+
+    return $merged;
+}

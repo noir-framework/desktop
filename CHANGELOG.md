@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **A build's own `TAURI_CONFIG` no longer drops the installer's hooks.** One key under `bundle.windows.nsis` replaced all
+  of the shell's installer settings, so that installer neither installed WebView2 nor cleared the old `php\`. The
+  settings are now merged key by key, as Tauri does.
 - **Closing the app always stops PHP or ends the process at once.** While a service was in a call to PHP, or PHP was
   still starting or warming up, closing the window went on to a normal exit with a PHP thread inside a request, which
   can leave a process with no window. The shell now waits for such a call too, up to 3 s, then ends the process; and
