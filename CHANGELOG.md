@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-23)
 
 - **No white flash between the loading page and the app.** On Windows an app with a loading page of its own turned
   white for a moment before its first page. The loading page is now served on the app's own address

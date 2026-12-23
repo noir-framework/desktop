@@ -15,7 +15,7 @@ settings and icons, and nothing else.
 - **Built on Linux**: Docker images cross-compile the Windows installer (Tauri 2, cargo-xwin, NSIS); the publisher is
   the app's, set at build time.
 
-Status: **0.2.0** (2026-12-01), Windows x64 only. See [CHANGELOG.md](CHANGELOG.md).
+Status: **0.3.0** (2026-12-23), Windows x64 only. See [CHANGELOG.md](CHANGELOG.md).
 
 ## How an app uses it
 
