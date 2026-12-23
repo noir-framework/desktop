@@ -2,6 +2,10 @@
 # xlarge macOS runners are always billed: don't use them. The logs and artifacts are public, and runs from forks get
 # no secrets.
 #
+# NOT A GATE: GitHub does not always have a free Mac. The run then waits, and after a while ends as failed without
+# having started: "The job was not acquired by Runner of type hosted". That says nothing about the code; run it again
+# later. A release does not wait for it: macOS is not a supported target yet.
+#
 # The macOS port is not finished (docs/macos-port.md), so this runs what works today and grows with it:
 #   1. PHP 8.5.14 thread-safe with the embed SAPI (build/scripts/php-macos.sh), cached
 #   2. rustfmt, clippy (warnings are errors) and the bridge (crates/noirapi-php) for aarch64-apple-darwin

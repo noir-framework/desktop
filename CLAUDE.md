@@ -91,6 +91,8 @@ must be in that list, or the launch is refused. `UNSEALED=1` builds an exe that 
 - `unsafe` is denied except in `embed::ffi`, `noirapi-php` and the system calls that need it (`#[allow(unsafe_code)]`
   on that item), each with a `SAFETY` comment. Clippy pedantic with `-D warnings`; no `unwrap()`/`expect()` outside
   tests.
+- The macOS workflow is no gate: GitHub often has no free Mac, and the run then fails without having started ("not
+  acquired by Runner"). Do not hold a release for it; run it again later (`gh run rerun`).
 - The gate only compiles `cfg(windows)` code (clippy), never runs it. `.github/workflows/windows.yml` runs
   `noirapi-shell-php`'s tests and the `hello` app on Windows, but not `noirapi-shell`'s unit tests.
 
