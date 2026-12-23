@@ -77,6 +77,7 @@
 //!   ends the process at once ([`stop`]); it went on to a normal exit with a PHP thread inside a request.
 //! - CHANGES 2026-12-23: Windows: the loading page is served on the app's scheme ([`loading_file`]), so the window is
 //!   no longer white for a moment between it and the app's first page.
+//! - CHANGES 2026-12-23: [`ShellConfig::updates`]: an app that updates itself (`update`).
 //! - CHANGES 2026-12-23: [`ShellConfig::single_instance`]: a second start brings the running app's window back (`single`).
 //! - CHANGES 2026-12-23: desktop notifications PHP asks for (`X-Noirapi-Notify`, `notify`), in the window's requests and
 //!   the services'.
@@ -91,6 +92,7 @@ mod notify;
 mod signin;
 #[cfg(windows)]
 mod single;
+mod update;
 pub mod webview;
 
 use std::borrow::Cow;
@@ -155,6 +157,8 @@ pub struct ShellConfig {
     pub title: Option<String>,
     /// one running copy of the app ([`ShellConfig::single_instance`])
     pub single_instance: bool,
+    /// where the app looks for its updates ([`ShellConfig::updates`]); `None`: it does not
+    pub updates: Option<update::Updates>,
     /// the app's own threads that call its PHP ([`ShellConfig::service`])
     services: ServiceList,
 }
@@ -218,6 +222,7 @@ impl ShellConfig {
             remote: None,
             title: None,
             single_instance: false,
+            updates: None,
             services: ServiceList::default(),
         }
     }
@@ -315,6 +320,15 @@ impl ShellConfig {
     #[must_use]
     pub fn single_instance(mut self, on: bool) -> Self {
         self.single_instance = on;
+        self
+    }
+
+    /// The app looks for a newer version of itself at `endpoint` (an HTTPS address of a static JSON manifest), downloads
+    /// it in the background and tells its pages, which decide when to install it (README, "Updates"). `public_key`: the
+    /// content of the `.pub` file of the key `build.sh` signs the installer with. Off by default. Windows only so far.
+    #[must_use]
+    pub fn updates(mut self, endpoint: &str, public_key: &str) -> Self {
+        self.updates = Some(update::Updates { endpoint: endpoint.to_string(), public_key: public_key.to_string() });
         self
     }
 
@@ -452,7 +466,7 @@ fn window_title(config: &ShellConfig, product_name: &str) -> String {
 /// Starts the app: PHP, the window, and PHP's end with the shell. Returns when the app exits; ends the process with a
 /// message box instead when WebView2 cannot show the window ([`alert`]). Call it first thing in `main()`, before
 /// starting a thread: a release build removes WebView2's own variables from the environment here.
-pub fn run(config: ShellConfig, context: tauri::Context<Wry>) {
+pub fn run(config: ShellConfig, mut context: tauri::Context<Wry>) {
     // Linux: this process may be the app's own message box, started by alert::show
     #[cfg(target_os = "linux")]
     if let Some(code) = alert::run_if_asked() {
@@ -491,9 +505,7 @@ pub fn run(config: ShellConfig, context: tauri::Context<Wry>) {
     let app_name = name.clone();
     #[cfg(windows)]
     let single = config.single_instance;
-    let builder = tauri::Builder::default();
-    #[cfg(windows)]
-    let builder = if single { single::once(builder, &context.config().identifier) } else { builder };
+    let builder = with_plugins(&config, &mut context);
     let built = builder
         .manage(PhpState::default())
         .manage(ServicesState::default())
@@ -553,23 +565,40 @@ pub fn run(config: ShellConfig, context: tauri::Context<Wry>) {
             handle.exit(0);
         }
         RunEvent::Exit => {
-            EXITING.store(true, Ordering::SeqCst);
             #[cfg(windows)]
             if single {
                 single::ending(&handle.config().identifier);
             }
-            let services = handle.state::<ServicesState>().0.lock().unwrap_or_else(PoisonError::into_inner).take();
-            if let Some(services) = services {
-                noirapi_shell_php::embed::note("exit: stopping the services");
-                services.stop(SERVICE_STOP_TIMEOUT);
+            // the window was closed while an update was being installed: that thread ends the process
+            #[cfg(windows)]
+            while update::installing() {
+                thread::sleep(Duration::from_millis(50));
             }
-            noirapi_shell_php::embed::note("exit: stopping PHP");
-            let php = handle.state::<PhpState>().0.lock().unwrap_or_else(PoisonError::into_inner).take();
-            stop(php);
+            if !shut_down(handle) {
+                end_now(0);
+            }
             noirapi_shell_php::embed::note("exit: done");
         }
         _ => {}
     });
+}
+
+/// Tauri's builder with the plugins the app's options ask for. The single instance first: a second start ends in it.
+#[cfg(windows)]
+fn with_plugins(config: &ShellConfig, context: &mut tauri::Context<Wry>) -> tauri::Builder<Wry> {
+    let mut builder = tauri::Builder::default();
+    if config.single_instance {
+        builder = single::once(builder, &context.config().identifier);
+    }
+    match &config.updates {
+        Some(updates) => update::plugin(builder, context, updates),
+        None => builder,
+    }
+}
+
+#[cfg(not(windows))]
+fn with_plugins(_config: &ShellConfig, _context: &mut tauri::Context<Wry>) -> tauri::Builder<Wry> {
+    tauri::Builder::default()
 }
 
 /// Shows a message box ([`alert`]), then ends the process at once ([`end_now`]: PHP may be starting on its thread).
@@ -591,13 +620,27 @@ fn watch_first_page(app: String) {
     });
 }
 
+/// Ends the services and PHP. `false`: PHP was not up or did not stop in time, and only [`end_now`] ends the process
+/// safely.
+fn shut_down(handle: &AppHandle) -> bool {
+    EXITING.store(true, Ordering::SeqCst);
+    let services = handle.state::<ServicesState>().0.lock().unwrap_or_else(PoisonError::into_inner).take();
+    if let Some(services) = services {
+        noirapi_shell_php::embed::note("exit: stopping the services");
+        services.stop(SERVICE_STOP_TIMEOUT);
+    }
+    noirapi_shell_php::embed::note("exit: stopping PHP");
+    let php = handle.state::<PhpState>().0.lock().unwrap_or_else(PoisonError::into_inner).take();
+    stop(php)
+}
+
 /// Stops PHP: it shuts down once its threads finish their requests. A request that is still running after
 /// [`STOP_TIMEOUT`], the window's or a service's, is not waited for: the process ends at once ([`end_now`]). So it does
 /// when PHP is not up: it may be starting on its thread this moment.
-fn stop(php: Option<Arc<Php>>) {
+fn stop(php: Option<Arc<Php>>) -> bool {
     let Some(php) = php else {
         noirapi_shell_php::embed::note("exit: PHP was not up; ending the process");
-        end_now(0);
+        return false;
     };
     let (done, wait) = mpsc::channel();
     thread::spawn(move || {
@@ -606,8 +649,9 @@ fn stop(php: Option<Arc<Php>>) {
     });
     if wait.recv_timeout(STOP_TIMEOUT).is_err() {
         noirapi_shell_php::embed::note("exit: PHP did not stop in time; ending the process");
-        end_now(0);
+        return false;
     }
+    true
 }
 
 /// What `shared` holds, once nobody else holds it too: a service in a call, or the warm-up, keeps PHP until its answer
@@ -662,6 +706,11 @@ fn serve(handle: &AppHandle, webview: &str, request: http::Request<Vec<u8>>, res
     // before PHP is up, and when it does not start
     if let Some(file) = webview::loading_file(request.uri().path()) {
         responder.respond(loading_file(handle, file));
+        return;
+    }
+    let header = |name: &str| request.headers().get(name).and_then(|value| value.to_str().ok());
+    if let Some(response) = update::answer(handle, request.method().as_str(), request.uri().path(), header) {
+        responder.respond(to_http(response));
         return;
     }
     let Some(php) = handle.state::<PhpState>().get() else {
@@ -1046,6 +1095,11 @@ fn open_when_ready(handle: &AppHandle, config: &ShellConfig) {
     if let Some(started) = ready {
         open_first_page(handle, started);
     }
+
+    #[cfg(windows)]
+    if let Some(updates) = config.updates.clone() {
+        update::start(handle, updates, !config.integrity.trim().is_empty());
+    }
 }
 
 /// What PHP's start gave: the window's first URL, or why PHP did not come up.
@@ -1185,6 +1239,9 @@ fn start_php(handle: &AppHandle, config: &ShellConfig) -> Result<String, StartEr
     noirapi_shell_php::embed::note(&checked);
     if config.single_instance && cfg!(not(windows)) {
         noirapi_shell_php::embed::note("single instance: only on Windows so far");
+    }
+    if config.updates.is_some() && cfg!(not(windows)) {
+        noirapi_shell_php::embed::note("update: only on Windows so far");
     }
     if let Some(dropped) = DROPPED.get().filter(|dropped| !dropped.is_empty()) {
         noirapi_shell_php::embed::note(&format!("webview: a release build ignores {}", dropped.join(", ")));

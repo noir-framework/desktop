@@ -282,6 +282,38 @@ header('X-Noirapi-Notify: ' . http_build_query([
 - Only while the app runs, and only once it is installed: Windows knows the app by the identifier in its Start menu
   shortcut. On Linux and macOS nothing is shown yet.
 
+## Updates
+
+An app can update itself: `.updates("https://example.com/app/latest.json", include_str!("../update.pub"))`. Off by
+default, Windows only so far. The shell looks for a newer version some seconds after the first page and every 4 hours,
+downloads its installer in the background and checks its signature. It never installs on its own: the app's page says
+that a version is ready, and asks for the install.
+
+```js
+const show = (update) => { /* { state, current, version, notes } */ };
+addEventListener('noirapi:update', (event) => show(event.detail));
+show(await (await fetch('/__noirapi/update')).json());
+// "Update now": 202, and the app ends, is replaced and starts again
+await fetch('/__noirapi/update/install', { method: 'POST', headers: { 'X-Noirapi-Update': 'install' } });
+```
+
+- `state`: `off` (this build does not look), `none`, `downloading`, `ready`, `installing`, `failed` (the install did not
+  start; the same request tries again). A failed check or download is only in `php.log`. `notes` come from the
+  manifest, which is not signed: show them as text, never as HTML.
+- Save what is open before the request: the app ends within seconds.
+- **The key.** `cargo tauri signer generate -w <file>` makes a pair; the `.pub` file goes into the app, the private key
+  stays outside of every repository. Whoever has it can put code on every PC with the app, and without it no installed
+  app takes an update any more: keep a copy of it in a safe place.
+- **The build.** `UPDATE_KEY=<file>` (and `UPDATE_KEY_PASSWORD_FILE=<file>`) makes `build.sh` write
+  `dist/<installer>.exe.sig`. It signs in a container of its own without network, after the build: the build runs the
+  code of every crate, and never sees the key.
+- **The version** (`TAURI_CONFIG='{"version":"0.1.812"}'`) has to rise with every release; each part stays under 65536.
+  It is part of the signature, so an old installer cannot be offered as a new version.
+- **The manifest**, put on the server after the installer:
+  `{"version": "0.1.812", "notes": "…", "platforms": {"windows-x86_64": {"url": "https://…/setup.exe", "signature": "<content of the .sig>"}}}`.
+- HTTPS only, except for an address on this PC (`http://127.0.0.1:…`), which is compiled in: a test build. An
+  `UNSEALED` or debug build looks at such an address only.
+
 ## Signing in to the app's backend
 
 In the system browser, not the app's window, one of two ways the app chooses: the authorization code with PKCE and a

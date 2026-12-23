@@ -10,6 +10,9 @@
 #                                                            build stops on them (clean-tree.sh)
 #   TAURI_CONFIG='{"identifier":"…test"}' build.sh <dir>     a test build with its own data folder (Tauri merges it)
 #   PUBLISHER="Acme Ltd" COPYRIGHT="…" build.sh <dir>        the publisher for this build (desktop.conf's otherwise)
+#   UPDATE_KEY=/path/key build.sh <dir>                      also signs the installer for the app's own updates
+#                                                            (ShellConfig::updates): dist/<installer>.exe.sig. The key's
+#                                                            password: UPDATE_KEY_PASSWORD_FILE=/path. Stops if it fails
 #   APP_BUILD_X=value build.sh <dir>                         any APP_BUILD_* variable reaches the app's crate at compile
 #                                                            time (option_env!("APP_BUILD_X")), e.g. a test server's address
 #
@@ -67,6 +70,18 @@ HOST_IDS=(-e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)")
 # shellcheck source=clean-tree.sh
 source "$(dirname "${BASH_SOURCE[0]}")/clean-tree.sh"
 [ -n "${STAGE_ONLY:-}" ] || clean_tree "$SHELL_REPO"
+
+# before the long part: a key that cannot be used
+if [ -n "${UPDATE_KEY:-}" ]; then
+    [ -z "${UNSEALED:-}" ] || { echo "UPDATE_KEY: an UNSEALED build is not signed as an update" >&2; exit 1; }
+    for file in "$UPDATE_KEY" ${UPDATE_KEY_PASSWORD_FILE:+"$UPDATE_KEY_PASSWORD_FILE"}; do
+        [ -f "$file" ] && [ -r "$file" ] || { echo "UPDATE_KEY: cannot read $file" >&2; exit 1; }
+        if git -C "$(dirname "$file")" rev-parse --is-inside-work-tree > /dev/null 2>&1; then
+            echo "UPDATE_KEY: $file is in a git repository: keep the key outside of every one" >&2
+            exit 1
+        fi
+    done
+fi
 
 image() { # name dockerfile
     if [ "$REBUILD" = "--rebuild" ] || ! docker image inspect "$1" > /dev/null 2>&1; then
@@ -213,6 +228,8 @@ capped_run build-windows "${HOST_IDS[@]}" \
         cargo tauri build --runner cargo-xwin --target "$TARGET" --bundles nsis --config "$TAURI_CONFIG"
         rm -rf /out/unpacked && mkdir -p /out/unpacked
         cp /target/$TARGET/release/bundle/nsis/*.exe /out/
+        # the installer of this build, among earlier ones in dist/
+        (cd "/target/$TARGET/release/bundle/nsis" && ls -- *.exe) > /out/unpacked/installer
         # the bare exe, for a quick run without installing
         cp "/target/$TARGET/release/$BIN_NAME.exe" /out/unpacked/
         # back to <dir>/build (below): php\ as the installer has it, and the list the exe was built with
@@ -228,6 +245,29 @@ rm -f "$DESKTOP/dist/Cargo.lock"
 cp "$DESKTOP/dist/unpacked/noirapi.dll" "$DESKTOP/build/noirapi.dll"
 rm -f "$DESKTOP/build/php-win/noirapi.dll"
 mv "$DESKTOP/dist/unpacked/integrity" "$DESKTOP/build/integrity"
+
+INSTALLER=$(cat "$DESKTOP/dist/unpacked/installer")
+rm -f "$DESKTOP/dist/unpacked/installer" "$DESKTOP/dist/$INSTALLER.sig"
+
+# the signature an installed app checks its update with. Not in the build's container: that one runs the build scripts
+# of every crate, and has the network. This one has the key, the installer and nothing else.
+if [ -n "${UPDATE_KEY:-}" ]; then
+    # <productName>_<version>_x64-setup.exe: the version goes into the signature
+    VERSION=${INSTALLER%_x64-setup.exe}
+    VERSION=${VERSION##*_}
+    echo "== signing $INSTALLER for version $VERSION"
+    SIGN_MOUNTS=(-v "$(realpath "$UPDATE_KEY"):/run/update.key:ro")
+    [ -z "${UPDATE_KEY_PASSWORD_FILE:-}" ] \
+        || SIGN_MOUNTS+=(-v "$(realpath "$UPDATE_KEY_PASSWORD_FILE"):/run/update.password:ro")
+    capped_run sign --user "$(id -u):$(id -g)" --network none -e HOME=/tmp \
+        -e VERSION="$VERSION" -e INSTALLER="$INSTALLER" "${SIGN_MOUNTS[@]}" -v "$DESKTOP/dist:/out" -w /tmp \
+        "$TAURI_IMAGE" sh -euc '
+            password=
+            [ ! -f /run/update.password ] || password=$(cat /run/update.password)
+            TAURI_SIGNING_PRIVATE_KEY_PASSWORD=$password cargo tauri signer sign \
+                -f /run/update.key --app-version "$VERSION" "/out/$INSTALLER" > /dev/null'
+    [ -s "$DESKTOP/dist/$INSTALLER.sig" ] || { echo "no signature was written" >&2; exit 1; }
+fi
 
 echo "== done"
 ls -la "$DESKTOP/dist"

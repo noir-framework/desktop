@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **An app can update itself:** `.updates(endpoint, public_key)`. The shell looks for a newer version after the start and
+  every 4 hours, downloads and checks it in the background, and the app's page decides when to install it
+  (`GET /__noirapi/update`, the window event `noirapi:update`, `POST /__noirapi/update/install`). Only an installer
+  signed with the app's key for that very version is taken. `UPDATE_KEY=<file>` makes `build.sh` sign the installer, in a
+  container of its own without network. Off by default; Windows only so far (`tauri-plugin-updater`; README, "Updates").
 - **An install that breaks off leaves the old version working.** The installer moved nothing out of the way and cleared
   `php\` first, so a locked file or a full disk left an app that refused to start. The old files are now kept until the
   new ones are there, and put back otherwise. An app with a copy of `hooks.nsh` of its own takes the change over.

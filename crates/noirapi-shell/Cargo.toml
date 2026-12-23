@@ -22,9 +22,11 @@ tiny_http.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk.workspace = true
 
-# Windows: WebView2's policies in the registry (guard.rs), notifications (notify.rs), one running copy (single.rs)
+# Windows: WebView2's policies in the registry (guard.rs), notifications (notify.rs), one running copy (single.rs),
+# updates (update.rs)
 [target.'cfg(windows)'.dependencies]
 tauri-plugin-single-instance.workspace = true
+tauri-plugin-updater.workspace = true
 windows.workspace = true
 winreg.workspace = true
 windows-sys.workspace = true

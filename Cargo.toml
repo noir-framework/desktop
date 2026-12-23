@@ -21,6 +21,9 @@ tauri = { version = "=2.13.1", features = [] }
 tauri-build = { version = "=2.8.1", features = [] }
 # Windows: one running copy of an app (noirapi-shell single.rs); on Linux it would add D-Bus and 33 crates
 tauri-plugin-single-instance = "2.5.5"
+# Windows: an app that updates itself (update.rs). native-tls: Windows' own TLS, which Windows Update keeps patched, instead
+# of rustls and ring; "zip" is for installers in an archive, ours are not
+tauri-plugin-updater = { version = "2.14.1", default-features = false, features = ["native-tls", "system-proxy"] }
 serde_json = "1.0.157"
 getrandom = "0.4.4"
 iana-time-zone = "0.1.65"

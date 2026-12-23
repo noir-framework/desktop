@@ -63,6 +63,35 @@ if (getenv('NOIRAPI_SELFTEST') === 'slow-end') {
     return;
 }
 
+// .github/scripts/update-test.ps1: a page that installs an update as soon as it is ready. A file, not the environment:
+// the installer starts the new version, without the test's variables
+$updateTest = (string) getenv('LOCALAPPDATA') . '/org.noirapi.hello.updatetest/update-test.txt';
+if (is_file($updateTest)) {
+    if (str_starts_with((string) $_SERVER['REQUEST_URI'], '/saw')) {
+        file_put_contents($updateTest, $_SERVER['QUERY_STRING'] . "\n", FILE_APPEND);
+
+        return;
+    }
+    echo <<<'HTML'
+        <!doctype html><title>Update test</title><h1>Update test</h1><p id="state"></p>
+        <script>
+        const saw = async (update) => {
+            document.getElementById('state').textContent = JSON.stringify(update);
+            await fetch(`/saw?${update.state} ${update.current} ${update.version}`);
+            if (update.state === 'ready') {
+                const bare = await fetch('/__noirapi/update/install', { method: 'POST' });
+                const answer = await fetch('/__noirapi/update/install', { method: 'POST', headers: { 'X-Noirapi-Update': 'install' } });
+                await fetch(`/saw?post ${bare.status} ${answer.status}`).catch(() => {});
+            }
+        };
+        addEventListener('noirapi:update', (event) => saw(event.detail));
+        fetch('/__noirapi/update').then((answer) => answer.json()).then(saw);
+        </script>
+        HTML;
+
+    return;
+}
+
 $rows = [
     'PHP'          => PHP_VERSION . (PHP_ZTS ? ' ZTS' : ' NTS') . ' ' . PHP_OS_FAMILY . ', SAPI ' . PHP_SAPI,
     'host'         => (string) ($_SERVER['HTTP_HOST'] ?? ''),

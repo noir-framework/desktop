@@ -53,6 +53,7 @@ Three layers, split so that nothing of PHP is loaded before the installed files 
 1. **`crates/noirapi-shell`** (Tauri): `ShellConfig` and `run()`, called by each app's thin `main.rs`. Starts PHP and
    the window (a loading page) in parallel, warms pages up, then opens the app. `webview.rs`: page behaviour, links,
    downloads; `guard.rs`: keeps debuggers and foreign code out of release builds; `signin.rs`: system-browser sign-in;
+   `update.rs`: an app that updates itself (its test on Windows, `.github/scripts/update-test.ps1`, is run by hand);
    `alert.rs`: messages when there is no working window; `loopback.rs`: see below.
 2. **`crates/noirapi-shell-php`** (no Tauri, so testable on Linux): `integrity.rs` checks and holds the installed
    files; `embed.rs` loads PHP and runs the pool of request threads; `files.rs`, `data.rs`, `settings.rs`,

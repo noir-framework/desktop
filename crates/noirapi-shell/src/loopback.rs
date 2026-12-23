@@ -147,6 +147,18 @@ fn serve(handle: &AppHandle<Wry>, gate: &Gate, mut request: tiny_http::Request) 
         }
         Verdict::Php { cookie } => cookie,
     };
+    let path = request.url().split('?').next().unwrap_or_default().to_string();
+    let (origin, site, asked) = (header("Origin"), header("Sec-Fetch-Site"), header("X-Noirapi-Update"));
+    let found = |name: &str| match name {
+        "Origin" => origin.as_deref(),
+        "Sec-Fetch-Site" => site.as_deref(),
+        "X-Noirapi-Update" => asked.as_deref(),
+        _ => None,
+    };
+    if let Some(response) = crate::update::answer(handle, request.method().as_str(), &path, found) {
+        respond(request, response);
+        return;
+    }
     let Some(php) = handle.state::<PhpState>().get() else {
         respond(request, Response::text(503, "The app is starting."));
         return;
