@@ -9,8 +9,8 @@
 #               with the keyboard: Windows leaves the focus on the notification, docs/windows-notes.md)
 #
 # Under "do not disturb" (a new Windows account starts in it, so GitHub's machines do) a notification goes to the list
-# without being seen. The script then says so and leaves the clicks out; -ClearQuiet turns that mode off first (CI only:
-# it does not turn it on again).
+# without being seen. The script then says so and leaves the clicks out: run it on a PC for those. (Setting Windows' own
+# state for that mode to 0 changed nothing on GitHub's machines.)
 #
 # Windows shows an app's notifications only when it knows its identifier. The installer writes it into the Start menu
 # shortcut; for the build tested here the script registers it for its run (HKCU), and takes it out again.
@@ -19,8 +19,7 @@
 param(
     [Parameter(Mandatory)] [string] $Exe,
     [Parameter(Mandatory)] [string] $Out,
-    [string] $AppId = 'org.noirapi.hello',
-    [switch] $ClearQuiet
+    [string] $AppId = 'org.noirapi.hello'
 )
 $ErrorActionPreference = 'Stop'
 
@@ -50,11 +49,9 @@ public static class Win {
     [DllImport("shell32.dll")] static extern int SHQueryUserNotificationState(out int state);
     // "do not disturb" has no documented call: a state of Windows' own (0: off)
     [DllImport("ntdll.dll")] static extern int NtQueryWnfStateData(ref ulong name, IntPtr type, IntPtr scope, out uint stamp, out int value, ref uint size);
-    [DllImport("ntdll.dll")] static extern int NtUpdateWnfStateData(ref ulong name, ref int value, uint size, IntPtr type, IntPtr scope, uint stamp, uint check);
     static ulong quiet = 0x0D83063EA3BF1C75;
     public static int NotificationState() { int state; SHQueryUserNotificationState(out state); return state; }
     public static int Quiet() { uint stamp, size = 4; int value; return NtQueryWnfStateData(ref quiet, IntPtr.Zero, IntPtr.Zero, out stamp, out value, ref size) == 0 ? value : -1; }
-    public static int ClearQuiet() { int off = 0; return NtUpdateWnfStateData(ref quiet, ref off, 4, IntPtr.Zero, IntPtr.Zero, 0, 0); }
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
 }
 '@
@@ -134,7 +131,6 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 # 5: Windows takes notifications; 6: the first hour of a new account
 $quiet = [Win]::NotificationState() -eq 6 -or [Win]::Quiet() -gt 0
 "INFO Windows' notification state $([Win]::NotificationState()), do not disturb $([Win]::Quiet())"
-if ($ClearQuiet) { "INFO do not disturb turned off: $([Win]::ClearQuiet()), now $([Win]::Quiet())" }
 Remove-Item $log -ErrorAction SilentlyContinue
 New-Item -Force $key | Out-Null
 Set-ItemProperty $key DisplayName 'Noirapi Hello (test)'
@@ -172,8 +168,11 @@ try {
 
     [void][Win]::ShowWindow($app.MainWindowHandle, 6)
     $pages = Count-Log ' GET /clicked?from=notification '
+    $clicks = Count-Log 'notification: clicked'
     Test-Click 'kept' ' GET /kept?path=%2Fclicked%3Ffrom%3Dnotification ' 'the page is asked, with the path'
-    Check ((Count-Log ' GET /clicked?from=notification ') -eq $pages) 'kept: the window stayed on its page'
+    if ((Count-Log 'notification: clicked') -gt $clicks) {
+        Check ((Count-Log ' GET /clicked?from=notification ') -eq $pages) 'kept: the window stayed on its page'
+    }
 } finally {
     if (-not $app.HasExited) { [void]$app.CloseMainWindow(); if (-not $app.WaitForExit(10000)) { Stop-Process -Id $app.Id -Force } }
     Remove-Item Env:NOIRAPI_SELFTEST -ErrorAction SilentlyContinue

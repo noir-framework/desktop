@@ -234,7 +234,7 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 5
         shell: powershell
-        run: ./.github/scripts/notify-test.ps1 -Exe target/debug/hello.exe -Out smoke -ClearQuiet
+        run: ./.github/scripts/notify-test.ps1 -Exe target/debug/hello.exe -Out smoke
 
       # --remote-debugging-port opened DevTools in an installed app, through WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS or
       # WebView2's policy in the registry (guard.rs). A release build removes the variable, refuses to start under the
