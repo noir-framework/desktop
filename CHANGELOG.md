@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-12-23)
 
 - **Notifications.** An app's PHP can show a Windows notification for work that ends while the user looks at another
   program: any answer, to the window or to a service, with
