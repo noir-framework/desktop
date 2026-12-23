@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **An install that breaks off leaves the old version working.** The installer moved nothing out of the way and cleared
+  `php\` first, so a locked file or a full disk left an app that refused to start. The old files are now kept until the
+  new ones are there, and put back otherwise. An app with a copy of `hooks.nsh` of its own takes the change over.
+
 ## 0.4.0 (2026-12-23)
 
 - **Notifications.** An app's PHP can show a Windows notification for work that ends while the user looks at another

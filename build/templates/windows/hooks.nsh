@@ -11,8 +11,8 @@
 ;    If WebView2 cannot be installed (no internet), the person may retry, or cancel the installation.
 ;
 ; 2. Old files (NOIRAPI_REMOVE_OLD_FILES): the installer copies its own files but never removes those an older version
-;    left in the install folder, e.g. php\ DLLs the new PHP no longer has. So php\ is cleared before the new files are
-;    copied, and on uninstall. Only where this app is already installed (its exe, MAINBINARYNAME, is there): a folder
+;    left in the install folder, e.g. php\ DLLs the new PHP no longer has. So php\ is moved away before the new files
+;    are copied (5.), and removed on uninstall. Only where this app is already installed (its exe, MAINBINARYNAME, is there): a folder
 ;    chosen for a first install may hold someone else's php\. The app's data is elsewhere (%LOCALAPPDATA%\<identifier>)
 ;    and is never touched. php8ts.dll next to the exe (an earlier layout) is removed too: the shell refuses a DLL in the
 ;    install folder that is not part of its build (noirapi.dll, the shell's own, is; the installer replaces it).
@@ -29,7 +29,21 @@
 ;    temp folder and no /D= was given, it is the per-user default again (%LOCALAPPDATA%\<productName>). A /D= under the
 ;    temp folder, or one picked on the directory page that differs from the remembered one, is kept.
 ;
+; 5. An install that breaks off (NOIRAPI_KEEP_OLD, NoirapiPutBack): the files an update replaces (the exe, noirapi.dll,
+;    app.phar, php\) are first moved to "<install folder>.old", next to it. One that cannot be moved (another program
+;    holds it) stops the installation before anything new is there; a disk that fills up stops it halfway. Either way
+;    they are moved back, and an update the app started (/UPDATE) starts the old version again. After a good install the
+;    folder is deleted. Only a PC that is switched off in the middle keeps mixed files: the installer, run again, mends
+;    that. Skipping a file ("Ignore" in the installer's own question) is off: the app would refuse to start.
+;
 ; An app with installer hooks of its own copies this file and adds to it: Tauri takes one hooks file.
+
+!include LogicLib.nsh
+AllowSkipFiles off
+
+; "1" while the old files are in "$INSTDIR.old"; the exe's file name (Tauri defines it after this file)
+Var NoirapiKept
+Var NoirapiExe
 
 ; WebView2's id in the registry (Microsoft's, the same everywhere); a test may define another one first
 !ifndef NOIRAPI_WEBVIEW2_GUID
@@ -96,6 +110,90 @@
   ${EndIf}
 !macroend
 
+!macro NOIRAPI_PUT_BACK_ONE name exists
+  ${If} ${FileExists} "$INSTDIR.old\${exists}"
+    RMDir /r "$INSTDIR\${name}"
+    Delete "$INSTDIR\${name}"
+    Rename "$INSTDIR.old\${name}" "$INSTDIR\${name}"
+  ${EndIf}
+!macroend
+
+; The old version again, after an install that broke off. May be called twice.
+Function NoirapiPutBack
+  ${If} $NoirapiKept == "1"
+    !insertmacro NOIRAPI_PUT_BACK_ONE "php" "php\*.*"
+    !insertmacro NOIRAPI_PUT_BACK_ONE "app.phar" "app.phar"
+    !insertmacro NOIRAPI_PUT_BACK_ONE "noirapi.dll" "noirapi.dll"
+    !insertmacro NOIRAPI_PUT_BACK_ONE "$NoirapiExe" "$NoirapiExe"
+    RMDir "$INSTDIR.old"
+    StrCpy $NoirapiKept "back"
+  ${EndIf}
+FunctionEnd
+
+Function .onInstFailed
+  Call NoirapiPutBack
+  ; an update the app asked for closed it: it comes back as it was
+  ${If} $NoirapiKept == "back"
+    ${GetParameters} $0
+    ClearErrors
+    ${GetOptions} $0 "/UPDATE" $1
+    ${IfNot} ${Errors}
+      Exec '"$INSTDIR\$NoirapiExe"'
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
+; What an earlier install left in "$INSTDIR.old": only the names this file puts there
+!macro NOIRAPI_DROP_KEPT
+  RMDir /r "$INSTDIR.old\php"
+  Delete "$INSTDIR.old\app.phar"
+  Delete "$INSTDIR.old\noirapi.dll"
+  Delete "$INSTDIR.old\${MAINBINARYNAME}.exe"
+  RMDir "$INSTDIR.old"
+!macroend
+
+!macro NOIRAPI_KEEP_ONE name exists
+  ${If} ${FileExists} "$INSTDIR\${exists}"
+    StrCpy $0 0
+    ${Do}
+      ClearErrors
+      Rename "$INSTDIR\${name}" "$INSTDIR.old\${name}"
+      ${IfNot} ${Errors}
+        ${ExitDo}
+      ${EndIf}
+      ; the app has just ended, or a virus scanner reads the file: up to 5 s
+      IntOp $0 $0 + 1
+      ${If} $0 >= 10
+        Call NoirapiPutBack
+        DetailPrint "$INSTDIR\${name} is in use."
+        MessageBox MB_OK|MB_ICONEXCLAMATION "${PRODUCTNAME} was not installed: another program uses $INSTDIR\${name}.$\r$\n$\r$\nNothing was changed. Close that program and try again." /SD IDOK
+        Abort "$INSTDIR\${name} is in use."
+      ${EndIf}
+      Sleep 500
+    ${Loop}
+  ${EndIf}
+!macroend
+
+; The files of the installed version out of the way, to be put back if the install breaks off
+!macro NOIRAPI_KEEP_OLD
+  StrCpy $NoirapiExe "${MAINBINARYNAME}.exe"
+  ${If} $INSTDIR != ""
+  ${AndIf} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+    ; Tauri runs this hook before its own check: ask to close a running app first (it holds noirapi.dll and php\)
+    !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+    Push $0
+    !insertmacro NOIRAPI_DROP_KEPT
+    CreateDirectory "$INSTDIR.old"
+    StrCpy $NoirapiKept "1"
+    !insertmacro NOIRAPI_KEEP_ONE "${MAINBINARYNAME}.exe" "${MAINBINARYNAME}.exe"
+    !insertmacro NOIRAPI_KEEP_ONE "noirapi.dll" "noirapi.dll"
+    !insertmacro NOIRAPI_KEEP_ONE "app.phar" "app.phar"
+    !insertmacro NOIRAPI_KEEP_ONE "php" "php\*.*"
+    Delete "$INSTDIR\php8ts.dll"
+    Pop $0
+  ${EndIf}
+!macroend
+
 ; Runs at the start of the Install section (after Tauri's SetOutPath $INSTDIR, before any file is copied).
 !macro NOIRAPI_INSTALL_DIR
   !if "${INSTALLMODE}" == "currentUser"
@@ -139,7 +237,14 @@
 !macro NSIS_HOOK_PREINSTALL
   !insertmacro NOIRAPI_INSTALL_DIR
   !insertmacro NOIRAPI_WEBVIEW2
-  !insertmacro NOIRAPI_REMOVE_OLD_FILES
+  !insertmacro NOIRAPI_KEEP_OLD
+!macroend
+
+!macro NSIS_HOOK_POSTINSTALL
+  ${If} $NoirapiKept == "1"
+    StrCpy $NoirapiKept ""
+    !insertmacro NOIRAPI_DROP_KEPT
+  ${EndIf}
 !macroend
 
 ; After Tauri's own removal of the app data, on the same condition (the box ticked, not an update): what RmDir /r
@@ -155,6 +260,7 @@
 
 !macro NSIS_HOOK_PREUNINSTALL
   !insertmacro NOIRAPI_REMOVE_OLD_FILES
+  !insertmacro NOIRAPI_DROP_KEPT
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
