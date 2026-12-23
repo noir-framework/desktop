@@ -6,6 +6,8 @@
 #   STAGE_ONLY=1 build/scripts/build.sh <dir>                only PHP for Windows and app.phar (dev-deploy.sh)
 #   UNSEALED=1 build/scripts/build.sh <dir>                  an empty integrity list: the exe does not check its files
 #                                                            (dev-deploy.sh --shell, so app.phar can be swapped)
+#   ALLOW_DIRTY=1 build/scripts/build.sh <dir>               build although this repo has uncommitted changes: a sealed
+#                                                            build stops on them (clean-tree.sh)
 #   TAURI_CONFIG='{"identifier":"…test"}' build.sh <dir>     a test build with its own data folder (Tauri merges it)
 #   PUBLISHER="Acme Ltd" COPYRIGHT="…" build.sh <dir>        the publisher for this build (desktop.conf's otherwise)
 #   APP_BUILD_X=value build.sh <dir>                         any APP_BUILD_* variable reaches the app's crate at compile
@@ -61,6 +63,10 @@ PHP_IMAGE=noirapi-desktop-php-win:8.5.14-ts
 STAGE_IMAGE=noirapi-desktop-stage:8.5
 TARGET=x86_64-pc-windows-msvc
 HOST_IDS=(-e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)")
+
+# shellcheck source=clean-tree.sh
+source "$(dirname "${BASH_SOURCE[0]}")/clean-tree.sh"
+[ -n "${STAGE_ONLY:-}" ] || clean_tree "$SHELL_REPO"
 
 image() { # name dockerfile
     if [ "$REBUILD" = "--rebuild" ] || ! docker image inspect "$1" > /dev/null 2>&1; then

@@ -9,6 +9,9 @@
   cancels the event `noirapi:open` (an edit not saved yet). Windows only so far.
   `Services::new` takes a third argument, what the shell does with PHP's answers to a service; an app that uses only
   `ShellConfig` changes nothing.
+- **A sealed build stops when the shell has uncommitted changes.** The builds copy the shell's working tree, so an app
+  built while someone worked on the shell got unfinished code. `build.sh` names the changes and the commit that goes in;
+  `ALLOW_DIRTY=1` builds anyway, and `UNSEALED=1` builds are not checked.
 - **The loading page no longer asks the app for `/favicon.ico`.** On Windows it is on the app's own address since 0.3.0,
   so WebView2 looked for an icon there and `php.log` got a `GET /favicon.ico` line at every start, before the first
   page. The page now names an empty icon. An app with a loading page of its own adds `<link rel="icon" href="data:,">`

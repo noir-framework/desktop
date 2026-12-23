@@ -39,6 +39,9 @@ source "$DESKTOP/desktop.conf"
 source "$(dirname "${BASH_SOURCE[0]}")/extensions.sh"
 # shellcheck source=app-name.sh
 source "$(dirname "${BASH_SOURCE[0]}")/app-name.sh"
+# shellcheck source=clean-tree.sh
+source "$(dirname "${BASH_SOURCE[0]}")/clean-tree.sh"
+clean_tree "$SHELL_REPO"
 PHP_EXTENSIONS=$(with_baseline_extensions ${PHP_EXTENSIONS:-})
 # the build's test- containers carry the app's name (limits.sh)
 LIMITS_PROJECT=${BIN_NAME:-app}

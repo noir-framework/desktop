@@ -42,6 +42,9 @@ fi
 source "$(dirname "${BASH_SOURCE[0]}")/extensions.sh"
 # shellcheck source=app-name.sh
 source "$(dirname "${BASH_SOURCE[0]}")/app-name.sh"
+# shellcheck source=clean-tree.sh
+source "$(dirname "${BASH_SOURCE[0]}")/clean-tree.sh"
+clean_tree "$SHELL_REPO"
 PHP_EXTENSIONS=$(with_baseline_extensions ${PHP_EXTENSIONS:-})
 if [ -z "$PUBLISHER" ]; then
     echo "no publisher: set PUBLISHER in $DESKTOP/desktop.conf or in the environment" >&2
