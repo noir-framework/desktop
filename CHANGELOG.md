@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 (2026-12-23)
 
 - **An app can update itself:** `.updates(endpoint, public_key)`. The shell looks for a newer version after the start and
   every 4 hours, downloads and checks it in the background, and the app's page decides when to install it
