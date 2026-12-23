@@ -12,6 +12,8 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{{APP_NAME}}</title>
+    <!-- an empty icon: without it the browser asks the app for /favicon.ico, as this page is on its origin (Windows) -->
+    <link rel="icon" href="data:,">
     <style>
         :root { --fg: #14202e; --muted: #5b6b7c; --accent: #0b6bcb; --track: rgba(11, 107, 203, .15); --err: #b42318; }
         @media (prefers-color-scheme: dark) { :root { --fg: #e6edf5; --muted: #93a4b7; --accent: #4da3ff; --track: rgba(77, 163, 255, .18); --err: #ff8a80; } }

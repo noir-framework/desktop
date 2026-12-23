@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **The loading page no longer asks the app for `/favicon.ico`.** On Windows it is on the app's own address since 0.3.0,
+  so WebView2 looked for an icon there and `php.log` got a `GET /favicon.ico` line at every start, before the first
+  page. The page now names an empty icon. An app with a loading page of its own adds `<link rel="icon" href="data:,">`
+  to it.
+
 ## 0.3.0 (2026-12-23)
 
 - **No white flash between the loading page and the app.** On Windows an app with a loading page of its own turned
