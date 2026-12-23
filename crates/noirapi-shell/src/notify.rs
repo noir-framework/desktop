@@ -15,7 +15,17 @@
 //!   `header(…, false)` adds a second notification to the same answer. The header never reaches the page.
 //! - **Not while the app is in front**: the user sees the page then, which says it itself. PHP need not know.
 //! - A click brings the main window back, minimised or not, and takes it to `open`: a path of the app, nothing else.
-//!   Without `open` the window stays on its page. It comes on top but without the keyboard: Windows keeps the focus on
+//!   Without `open` the window stays on its page. The page there may keep its place, e.g. with an edit not saved yet:
+//!
+//!   ```js
+//!   addEventListener('noirapi:open', (event) => {
+//!       if (unsaved) {
+//!           event.preventDefault();        // the window stays
+//!           offer(event.detail.path);      // the app's own way to say it, e.g. a link
+//!       }
+//!   });
+//!   ```
+//! - The window comes on top but without the keyboard: Windows keeps the focus on
 //!   the notification, and gives it only to an app with a COM activator registered (`docs/windows-notes.md`).
 //! - A bad header (no title, an `open` that is no path of the app) is a line in `php.log`; the answer goes on as it is.
 //!   `php.log` never holds a notification's text.
@@ -104,6 +114,16 @@ fn xml(notice: &Notice) -> String {
     format!(r#"<toast><visual><binding template="ToastGeneric"><text>{title}</text>{body}</binding></visual></toast>"#)
 }
 
+/// Asks the page before the window leaves it for `path`: `noirapi:open`, which it may cancel.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn open_script(path: &str) -> String {
+    let path = serde_json::Value::from(path);
+    format!(
+        "(() => {{ const path = {path}; if (window.dispatchEvent(new CustomEvent('noirapi:open', \
+         {{ cancelable: true, detail: {{ path }} }}))) {{ location.assign(path); }} }})();"
+    )
+}
+
 /// A click: the main window comes back, on `open` when there is one.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn clicked(handle: &AppHandle<Wry>, open: Option<String>) {
@@ -119,7 +139,13 @@ fn clicked(handle: &AppHandle<Wry>, open: Option<String>) {
         let _ = window.set_always_on_top(true);
         let _ = window.set_always_on_top(false);
         let _ = window.set_focus();
-        if let Some(url) = open.and_then(|path| crate::webview::app_url(&path).parse().ok()) {
+        let Some(path) = open else { return };
+        // the app's page may keep its place; another site's (the hosted sign-in) is not asked
+        let ours = window.url().is_ok_and(|url| crate::webview::target(&url) == crate::webview::Target::App);
+        if ours && window.eval(open_script(&path)).is_ok() {
+            return;
+        }
+        if let Ok(url) = crate::webview::app_url(&path).parse() {
             let _ = window.navigate(url);
         }
     });
@@ -247,6 +273,15 @@ mod tests {
             assert!(parse(bad).is_err(), "{bad}");
         }
         assert_eq!(parse("title=x&open=").unwrap().open, None);
+    }
+
+    #[test]
+    fn the_page_is_asked_before_the_window_leaves_it() {
+        let script = open_script("/a?q=\"'</script>");
+        assert_eq!(
+            script,
+            r#"(() => { const path = "/a?q=\"'</script>"; if (window.dispatchEvent(new CustomEvent('noirapi:open', { cancelable: true, detail: { path } }))) { location.assign(path); } })();"#
+        );
     }
 
     #[test]

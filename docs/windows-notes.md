@@ -59,6 +59,8 @@ Measured on 2026-12-23, Windows 11 23H2 (`.github/scripts/notify-test.ps1`):
   also start it.
 - Order among windows needs no such right: always-on-top, set and taken off again, puts the window over the others
   (`notify::clicked`), also when it was not minimised but covered.
+- Under "do not disturb", which a new Windows account starts in (GitHub's machines), a notification goes to the list
+  without being shown; `Show` reports nothing.
 - The notification's window is in neither `EnumWindows` nor UI Automation's root; `FindWindowEx` finds it (class
   `Windows.UI.Core.CoreWindow`).
 

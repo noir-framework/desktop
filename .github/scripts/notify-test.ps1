@@ -4,8 +4,13 @@
 #   in front    nothing is shown while the app's window is in front
 #   minimised   Windows has the notification, with its texts as PHP gave them
 #   behind      the same while another window covers the app
-#   click       in both, a click on it puts the window on top again, on the page the notification named (on top, not
+#   kept        the same when the page keeps its place (noirapi:open): the window comes back, the page stays
+#   click       in all, a click on it puts the window on top again, on the page the notification named (on top, not
 #               with the keyboard: Windows leaves the focus on the notification, docs/windows-notes.md)
+#
+# Under "do not disturb" (a new Windows account starts in it, so GitHub's machines do) a notification goes to the list
+# without being seen. The script then says so and leaves the clicks out; -ClearQuiet turns that mode off first (CI only:
+# it does not turn it on again).
 #
 # Windows shows an app's notifications only when it knows its identifier. The installer writes it into the Start menu
 # shortcut; for the build tested here the script registers it for its run (HKCU), and takes it out again.
@@ -14,7 +19,8 @@
 param(
     [Parameter(Mandatory)] [string] $Exe,
     [Parameter(Mandatory)] [string] $Out,
-    [string] $AppId = 'org.noirapi.hello'
+    [string] $AppId = 'org.noirapi.hello',
+    [switch] $ClearQuiet
 )
 $ErrorActionPreference = 'Stop'
 
@@ -41,6 +47,14 @@ public static class Win {
     }
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("shell32.dll")] static extern int SHQueryUserNotificationState(out int state);
+    // "do not disturb" has no documented call: a state of Windows' own (0: off)
+    [DllImport("ntdll.dll")] static extern int NtQueryWnfStateData(ref ulong name, IntPtr type, IntPtr scope, out uint stamp, out int value, ref uint size);
+    [DllImport("ntdll.dll")] static extern int NtUpdateWnfStateData(ref ulong name, ref int value, uint size, IntPtr type, IntPtr scope, uint stamp, uint check);
+    static ulong quiet = 0x0D83063EA3BF1C75;
+    public static int NotificationState() { int state; SHQueryUserNotificationState(out state); return state; }
+    public static int Quiet() { uint stamp, size = 4; int value; return NtQueryWnfStateData(ref quiet, IntPtr.Zero, IntPtr.Zero, out stamp, out value, ref size) == 0 ? value : -1; }
+    public static int ClearQuiet() { int off = 0; return NtUpdateWnfStateData(ref quiet, ref off, 4, IntPtr.Zero, IntPtr.Zero, 0, 0); }
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
 }
 '@
@@ -84,7 +98,7 @@ function Find-Toast {
 }
 
 # waits for a notification on screen, clicks it, and looks where that took the app
-function Test-Click([string] $case) {
+function Test-Click([string] $case, [string] $request = ' GET /clicked?from=notification ', [string] $says = 'the window is on the page it named') {
     $toast = $null
     foreach ($i in 1..40) {
         $toast = Find-Toast
@@ -92,18 +106,22 @@ function Test-Click([string] $case) {
         Start-Sleep -Milliseconds 250
     }
     Save-Screen "notification-$case.png"
+    if (-not $toast -and $quiet) {
+        "INFO ${case}: not on screen, Windows keeps notifications quiet; the click not checked"
+        return
+    }
     Check ([bool] $toast) "${case}: it is on screen"
     if (-not $toast) { return }
     Check (-not [Win]::OnTop($app.MainWindowHandle)) "${case}: the app is not seen before the click"
     $clicks = Count-Log 'notification: clicked'
-    $pages = Count-Log ' GET /clicked?from=notification '
+    $pages = Count-Log $request
     $box = $toast.Current.BoundingRectangle
     [void][Win]::SetCursorPos([int]($box.X + $box.Width / 2), [int]($box.Y + $box.Height / 2))
     Start-Sleep -Milliseconds 300
     [Win]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
     [Win]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
     Check (Wait-Log 'notification: clicked' 5 $clicks) "${case}: the click is reported to the app"
-    Check (Wait-Log ' GET /clicked?from=notification ' 5 $pages) "${case}: the window is on the page it named"
+    Check (Wait-Log $request 5 $pages) "${case}: $says"
     Start-Sleep 1
     Check ([Win]::OnTop($app.MainWindowHandle)) "${case}: the window is on top"
     $front = [uint32]0
@@ -113,6 +131,10 @@ function Test-Click([string] $case) {
 }
 
 New-Item -ItemType Directory -Force $Out | Out-Null
+# 5: Windows takes notifications; 6: the first hour of a new account
+$quiet = [Win]::NotificationState() -eq 6 -or [Win]::Quiet() -gt 0
+"INFO Windows' notification state $([Win]::NotificationState()), do not disturb $([Win]::Quiet())"
+if ($ClearQuiet) { "INFO do not disturb turned off: $([Win]::ClearQuiet()), now $([Win]::Quiet())" }
 Remove-Item $log -ErrorAction SilentlyContinue
 New-Item -Force $key | Out-Null
 Set-ItemProperty $key DisplayName 'Noirapi Hello (test)'
@@ -147,6 +169,11 @@ try {
     $cover.TopMost = $false
     [System.Windows.Forms.Application]::DoEvents()
     try { Test-Click 'behind' } finally { $cover.Close() }
+
+    [void][Win]::ShowWindow($app.MainWindowHandle, 6)
+    $pages = Count-Log ' GET /clicked?from=notification '
+    Test-Click 'kept' ' GET /kept?path=%2Fclicked%3Ffrom%3Dnotification ' 'the page is asked, with the path'
+    Check ((Count-Log ' GET /clicked?from=notification ') -eq $pages) 'kept: the window stayed on its page'
 } finally {
     if (-not $app.HasExited) { [void]$app.CloseMainWindow(); if (-not $app.WaitForExit(10000)) { Stop-Process -Id $app.Id -Force } }
     Remove-Item Env:NOIRAPI_SELFTEST -ErrorAction SilentlyContinue

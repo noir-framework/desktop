@@ -33,7 +33,19 @@ if (getenv('NOIRAPI_SELFTEST') === 'notify') {
         return;
     }
     echo '<!doctype html><title>Notify</title><h1>', htmlspecialchars($path), '</h1>';
-    echo "<script>setInterval(() => fetch('/notify'), 3000);</script>";
+    // the third click finds a page that keeps its place (noirapi:open)
+    echo <<<'HTML'
+        <script>
+        setInterval(() => fetch('/notify'), 3000);
+        addEventListener('noirapi:open', (event) => {
+            sessionStorage.clicks = Number(sessionStorage.clicks ?? 0) + 1;
+            if (sessionStorage.clicks === '3') {
+                event.preventDefault();
+                fetch('/kept?path=' + encodeURIComponent(event.detail.path));
+            }
+        });
+        </script>
+        HTML;
 
     return;
 }

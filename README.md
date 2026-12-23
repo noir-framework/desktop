@@ -271,7 +271,9 @@ header('X-Noirapi-Notify: ' . http_build_query([
 
 - Nothing is shown while one of the app's windows is in front: the page itself says it then.
 - A click puts the main window on top, whether it was minimised or behind another program. With `open` it leaves the
-  page it was on. Windows does not give the window the keyboard, so the user clicks into it before typing
+  page it was on, unless that page cancels the event it gets first, e.g. for an edit that is not saved:
+  `addEventListener('noirapi:open', (event) => { if (unsaved) { event.preventDefault(); … event.detail.path … } })`.
+- Windows does not give the window the keyboard, so the user clicks into it before typing
   ([docs/windows-notes.md](docs/windows-notes.md)).
 - `header(…, false)` adds a second one to the same answer. The page never sees the header.
 - `php.log` says what became of each (given to Windows, the app in front, turned off in Windows, a bad header), never
