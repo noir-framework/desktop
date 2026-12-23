@@ -15,6 +15,7 @@
 //!
 //! History:
 //! - CREATED 2026-11-29: for an app's built-in connector to a desktop program, which polls its PHP while the app runs.
+//! - CHANGES 2026-12-23: the shell sees PHP's answers to services too ([`Services::new`]'s `answered`): notifications.
 
 use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 use std::thread;
@@ -38,10 +39,15 @@ pub fn is_shell_header(name: &str) -> bool {
         })
 }
 
+/// Sees PHP's answer to a service's request before the service does: what PHP asks of the shell in its headers.
+type Answered = Box<dyn Fn(&mut Response) + Send + Sync>;
+
 /// What the services share with the shell.
 struct Shared {
     php: Weak<Php>,
     token: String,
+    /// what the shell does with PHP's answer before the service gets it
+    answered: Answered,
     /// stopping, and how many service threads still run
     state: Mutex<State>,
     changed: Condvar,
@@ -73,13 +79,15 @@ impl std::fmt::Debug for Services {
 
 impl Services {
     /// Services for `php`; `token` is the one PHP got as [`TOKEN_ENV`]. They do not keep PHP running: once the shell
-    /// lets it go, [`Service::call`] answers 503.
+    /// lets it go, [`Service::call`] answers 503. `answered` gets each of PHP's answers first, for the headers that ask
+    /// something of the shell, on the service's thread.
     #[must_use]
-    pub fn new(php: &Arc<Php>, token: &str) -> Self {
+    pub fn new(php: &Arc<Php>, token: &str, answered: impl Fn(&mut Response) + Send + Sync + 'static) -> Self {
         Self {
             shared: Arc::new(Shared {
                 php: Arc::downgrade(php),
                 token: token.to_string(),
+                answered: Box::new(answered),
                 state: Mutex::new(State::default()),
                 changed: Condvar::new(),
             }),
@@ -176,7 +184,12 @@ impl Service {
         request.headers.retain(|(name, _)| !is_shell_header(name));
         request.headers.push((SHELL_HEADER.to_string(), self.shared.token.clone()));
 
-        php.call_from_shell(request)
+        let mut response = php.call_from_shell(request);
+        // PHP is not kept while the shell looks at the answer: it may be stopping
+        drop(php);
+        (self.shared.answered)(&mut response);
+
+        response
     }
 
     /// Sleeps up to `timeout`; true as soon as the app is stopping (at once if it already is).

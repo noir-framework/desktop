@@ -47,6 +47,21 @@ What building and checking the shell on Windows 11 (WebView2, PHP 8.5.13 thread-
 - The first start after installing can take seconds longer: Windows Defender scans the new files when they are first
   read (9 s for 18 files, ~83 MB; 75 ms afterwards).
 
+## Notifications
+
+Measured on 2026-12-23, Windows 11 23H2 (`.github/scripts/notify-test.ps1`):
+
+- After a click on a notification its window (`ShellExperienceHost`) keeps the focus, for seconds. The app's process
+  gets the click through the notification's `Activated` event, but no right to take the focus: `SetForegroundWindow`
+  returned 0, and so did it with a simulated Alt key, `AttachThreadInput` (refused), `SwitchToThisWindow` and minimising
+  and restoring the window. Windows gives that right to a COM activator (`INotificationActivationCallback`, its class
+  registered for the app's identifier), which the shell does not have; with one, a click after the app has closed could
+  also start it.
+- Order among windows needs no such right: always-on-top, set and taken off again, puts the window over the others
+  (`notify::clicked`), also when it was not minimised but covered.
+- The notification's window is in neither `EnumWindows` nor UI Automation's root; `FindWindowEx` finds it (class
+  `Windows.UI.Core.CoreWindow`).
+
 ## Cross-building from Linux
 
 - `clang-cl` with PHP's headers needs `ENABLE_INTSAFE_SIGNED_FUNCTIONS`, and cargo-xwin's lower-case Windows SDK

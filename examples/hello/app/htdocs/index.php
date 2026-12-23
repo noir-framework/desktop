@@ -19,6 +19,25 @@ if (getenv('NOIRAPI_SELFTEST') === 'last-words') {
     return;
 }
 
+// CI (.github/scripts/notify-test.ps1): a page that asks for a notification every 3 s, while the driver minimises the
+// window, looks at what Windows got and clicks it: the click opens /clicked
+if (getenv('NOIRAPI_SELFTEST') === 'notify') {
+    $path = (string) parse_url((string) $_SERVER['REQUEST_URI'], PHP_URL_PATH);
+    if ($path === '/notify') {
+        header('X-Noirapi-Notify: ' . http_build_query([
+            'title' => 'Sync <finished> & done',
+            'body'  => "12 new statements\nотчёт",
+            'open'  => '/clicked?from=notification',
+        ]));
+
+        return;
+    }
+    echo '<!doctype html><title>Notify</title><h1>', htmlspecialchars($path), '</h1>';
+    echo "<script>setInterval(() => fetch('/notify'), 3000);</script>";
+
+    return;
+}
+
 $rows = [
     'PHP'          => PHP_VERSION . (PHP_ZTS ? ' ZTS' : ' NTS') . ' ' . PHP_OS_FAMILY . ', SAPI ' . PHP_SAPI,
     'host'         => (string) ($_SERVER['HTTP_HOST'] ?? ''),

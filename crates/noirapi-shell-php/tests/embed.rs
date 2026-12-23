@@ -492,7 +492,11 @@ fn php_runs_once_per_process() {
 
 #[test]
 fn a_service_calls_php_as_the_shell_and_stops_with_the_app() {
-    let services = Services::new(&fixture().php, TOKEN);
+    // the shell sees each answer first, and may take headers out of it
+    let services = Services::new(&fixture().php, TOKEN, |response| {
+        response.headers.retain(|(name, _)| !name.eq_ignore_ascii_case("Content-Type"));
+        response.headers.push(("X-Seen".into(), response.status.to_string()));
+    });
     let (first, first_rx) = mpsc::channel();
     let (last, last_rx) = mpsc::channel();
     services.spawn("probe", move |service| {
@@ -506,6 +510,7 @@ fn a_service_calls_php_as_the_shell_and_stops_with_the_app() {
     let answer = first_rx.recv_timeout(Duration::from_secs(10)).expect("the service called PHP");
     assert_eq!(answer.status, 200);
     assert_eq!(json(&answer)["shell"], true, "PHP sees the launch token");
+    assert_eq!((answer.header("X-Seen"), answer.header("Content-Type")), (Some("200"), None), "the shell saw it first");
 
     let stopping = Instant::now();
     assert!(services.stop(Duration::from_secs(5)), "the service returned");

@@ -22,8 +22,9 @@ tiny_http.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk.workspace = true
 
-# Windows: WebView2's policies in the registry (guard.rs)
+# Windows: WebView2's policies in the registry (guard.rs), notifications (notify.rs)
 [target.'cfg(windows)'.dependencies]
+windows.workspace = true
 winreg.workspace = true
 windows-sys.workspace = true
 

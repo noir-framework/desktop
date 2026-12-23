@@ -114,7 +114,7 @@ fn parse(authorize: &str, back: &str, debug: bool) -> Result<Start, String> {
         .map(|(_, value)| value.into_owned())
         .filter(|state| !state.is_empty())
         .ok_or_else(|| format!("{HEADER} has no state"))?;
-    if !back.starts_with('/') || back.starts_with("//") || back.contains('\\') {
+    if !crate::webview::is_app_path(back) {
         return Err(format!("{RETURN_HEADER} must be a path of the app, e.g. /sign-in/done"));
     }
 

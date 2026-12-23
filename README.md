@@ -256,6 +256,29 @@ or `auto` (anything else counts as auto, which follows Windows). The window them
 Not covered yet: mouse side buttons and Alt+Left still go back. If the touchpad swipe still navigates on some PC, the
 fallback is adding `OverscrollHistoryNavigation` to the disabled features in `webview::BROWSER_ARGS`.
 
+## Notifications
+
+For work that ends while the user looks at another program, PHP answers any request, the window's or a service's, with
+`X-Noirapi-Notify`, and Windows shows the notification under the app's name and icon:
+
+```php
+header('X-Noirapi-Notify: ' . http_build_query([
+    'title' => 'Sync finished',          // needed, up to 120 characters
+    'body'  => '12 new statements',      // optional, up to 400
+    'open'  => '/statements?new=1',      // optional: the app's page a click opens
+]));
+```
+
+- Nothing is shown while one of the app's windows is in front: the page itself says it then.
+- A click puts the main window on top, whether it was minimised or behind another program. With `open` it leaves the
+  page it was on. Windows does not give the window the keyboard, so the user clicks into it before typing
+  ([docs/windows-notes.md](docs/windows-notes.md)).
+- `header(…, false)` adds a second one to the same answer. The page never sees the header.
+- `php.log` says what became of each (given to Windows, the app in front, turned off in Windows, a bad header), never
+  its text. Notifications can be seen on a locked screen: put no names or amounts in them that should not be.
+- Only while the app runs, and only once it is installed: Windows knows the app by the identifier in its Start menu
+  shortcut. On Linux and macOS nothing is shown yet.
+
 ## Signing in to the app's backend
 
 In the system browser, not the app's window, one of two ways the app chooses: the authorization code with PKCE and a

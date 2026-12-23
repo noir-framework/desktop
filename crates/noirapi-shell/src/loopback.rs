@@ -172,6 +172,7 @@ fn serve(handle: &AppHandle<Wry>, gate: &Gate, mut request: tiny_http::Request) 
     let handle = handle.clone();
     php.submit(to_php, move |mut response| {
         crate::sign_in(&handle, "main", &mut response);
+        crate::notify::answer(&handle, &mut response);
         respond(request, response);
     });
 }

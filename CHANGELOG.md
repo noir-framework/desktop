@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Notifications.** An app's PHP can show a Windows notification for work that ends while the user looks at another
+  program: any answer, to the window or to a service, with
+  `header('X-Noirapi-Notify: ' . http_build_query(['title' => …, 'body' => …, 'open' => '/a/page']))`. It is not shown
+  while the app is in front. A click puts the window on top, on the page in `open`. Windows only so far.
+  `Services::new` takes a third argument, what the shell does with PHP's answers to a service; an app that uses only
+  `ShellConfig` changes nothing.
 - **The loading page no longer asks the app for `/favicon.ico`.** On Windows it is on the app's own address since 0.3.0,
   so WebView2 looked for an icon there and `php.log` got a `GET /favicon.ico` line at every start, before the first
   page. The page now names an empty icon. An app with a loading page of its own adds `<link rel="icon" href="data:,">`

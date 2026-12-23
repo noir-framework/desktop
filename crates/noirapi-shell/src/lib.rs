@@ -77,6 +77,8 @@
 //!   ends the process at once ([`stop`]); it went on to a normal exit with a PHP thread inside a request.
 //! - CHANGES 2026-12-23: Windows: the loading page is served on the app's scheme ([`loading_file`]), so the window is
 //!   no longer white for a moment between it and the app's first page.
+//! - CHANGES 2026-12-23: desktop notifications PHP asks for (`X-Noirapi-Notify`, `notify`), in the window's requests and
+//!   the services'.
 
 mod alert;
 // the registry check and the port watch run on Windows only (WebView2), GTK's on Linux; the tests run everywhere
@@ -84,6 +86,7 @@ mod alert;
 mod guard;
 #[cfg(not(windows))]
 mod loopback;
+mod notify;
 mod signin;
 pub mod webview;
 
@@ -643,6 +646,7 @@ fn serve(handle: &AppHandle, webview: &str, request: http::Request<Vec<u8>>, res
     let (handle, label) = (handle.clone(), webview.to_string());
     php.submit(from_http(request), move |mut response| {
         sign_in(&handle, &label, &mut response);
+        notify::answer(&handle, &mut response);
         responder.respond(to_http(response));
     });
 }
@@ -1160,7 +1164,8 @@ fn start_php(handle: &AppHandle, config: &ShellConfig) -> Result<String, StartEr
     let state = handle.state::<ServicesState>();
     let mut state = state.0.lock().unwrap_or_else(PoisonError::into_inner);
     if !services.is_empty() && !EXITING.load(Ordering::SeqCst) {
-        let running = Services::new(&php, &token);
+        let notifier = handle.clone();
+        let running = Services::new(&php, &token, move |response| notify::answer(&notifier, response));
         for (name, service) in services {
             noirapi_shell_php::embed::note(&format!("service {name}: starting"));
             running.spawn(&name, service);

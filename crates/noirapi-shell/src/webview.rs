@@ -224,6 +224,13 @@ pub fn app_url(path: &str) -> String {
     }
 }
 
+/// Whether `path` is a path of the app (`/…`, with or without a query) and can lead nowhere else: not `//host/…`, and
+/// no backslash, which a browser reads as a slash.
+#[must_use]
+pub fn is_app_path(path: &str) -> bool {
+    path.starts_with('/') && !path.starts_with("//") && !path.contains('\\')
+}
+
 /// `url`'s place: the app's own pages (the custom scheme: `http://app.localhost`, `app://localhost`; on Linux the
 /// loopback origin) and the loading page, the app's bundled frontend (`tauri://localhost`, `http://tauri.localhost` on
 /// Windows), stay in the app; no other TCP port of this PC is ever the app.
@@ -760,6 +767,14 @@ mod tests {
         let expected = if cfg!(windows) { "http://app.localhost/admin/" } else { "app://localhost/admin/" };
         assert_eq!(app_url("/admin/"), expected);
         assert_eq!(target(&url(&app_url("/"))), Target::App);
+    }
+
+    #[test]
+    fn an_app_path_leads_nowhere_else() {
+        assert!(is_app_path("/") && is_app_path("/statements?new=1"));
+        for other in ["", "statements", "//example.com", "/\\example.com", "https://example.com/"] {
+            assert!(!is_app_path(other), "{other}");
+        }
     }
 
     #[test]
