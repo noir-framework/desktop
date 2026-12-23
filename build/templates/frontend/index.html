@@ -5,9 +5,10 @@
          desktop/frontend/index.html uses that instead; it must keep window.showError(message, logPath) and the
          "painted" request at the end (without it the window appears only after ShellConfig's REVEAL_TIMEOUT).
          No background of its own: the window's page colour (ShellConfig::page_colors) shows through, the colour the
-         shell paints before this page and between it and the app's first page. The window is shown only once this
-         page has loaded, so the spinner is the first thing on screen. No color-scheme either: with it Chromium would
-         paint its own dark canvas instead of the page colour. -->
+         shell paints before this page. The window is shown only once this page has loaded, so the spinner is the first
+         thing on screen; on Windows it stays there until the app's first page has painted (this page is on the app's
+         own origin there, http://app.localhost/__noirapi/loading/: name other files by relative path). No color-scheme either:
+         with it Chromium would paint its own dark canvas instead of the page colour. -->
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{{APP_NAME}}</title>
@@ -59,7 +60,7 @@
     // was drawn; the 100 ms after them are for it to reach the screen (measured on Windows 2026-11-28: without them
     // WebView2's blank surface showed for ~100 ms in 1 start of 3)
     requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(() => {
-        // the app's scheme: http://app.localhost on Windows (this page is http://tauri.localhost), app://localhost on
+        // the app's scheme: http://app.localhost on Windows (this page's own origin), app://localhost on
         // Linux (this page is tauri://localhost), where http://app.localhost would be whatever listens on port 80
         const scheme = location.protocol === 'tauri:' ? 'app://localhost' : 'http://app.localhost';
         fetch(scheme + '/__noirapi/painted', { mode: 'no-cors', cache: 'no-store' }).catch(() => {});

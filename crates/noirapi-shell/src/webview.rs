@@ -17,6 +17,8 @@
 //! - CHANGES 2026-12-22: [`UPLOAD_SCRIPT`]: a picked file that cannot be read leaves the input; its form was never sent.
 //! - CHANGES 2026-12-22: [`target`]: `https://app.localhost` and its other ports are refused like any other server on
 //!   this PC: WebView2 takes https there past the scheme handler, to whatever listens.
+//! - CHANGES 2026-12-23: [`loading_page`]: on Windows the loading page is on the app's own origin ([`LOADING_PATH`]):
+//!   from Tauri's, the window was white for a moment before the app's first page.
 
 use std::path::Path;
 use std::sync::OnceLock;
@@ -35,8 +37,8 @@ impl Rgb {
 }
 
 /// The app's page background, light and dark: the loading page's background (it has none of its own) and what the
-/// window shows between it and the app's first page (a new origin, so no view transition covers that gap). Without it
-/// WebView2 paints white.
+/// window shows until the first page paints where nothing holds the loading page on screen ([`loading_page`]). Without
+/// it WebView2 paints white.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PageColors {
     pub light: Rgb,
@@ -84,11 +86,39 @@ fn devtools_args(debug: bool, port: Option<&str>) -> String {
 /// answers it itself and puts the window on screen.
 pub const PAINTED_PATH: &str = "/__noirapi/painted";
 
-/// Whether `url` is the loading page (Tauri's own scheme: `http://tauri.localhost/` on Windows, `tauri://localhost`
-/// elsewhere), not one of the app's pages.
+/// Windows: the path of the loading page on the app's scheme ([`loading_page`]). The shell answers it, and what is
+/// under it, from the app's bundled frontend, not PHP.
+pub const LOADING_PATH: &str = "/__noirapi/loading/";
+
+/// The main window's first address, the loading page. On Windows it is on the app's own origin: Chromium then keeps
+/// it on screen until the app's first page has painted. From another origin (Tauri's `http://tauri.localhost`) the
+/// window was blank in between: white for 30-70 ms, whatever its background colour, and with a loading page that takes
+/// a little longer to draw the blank came first and the page was never seen (measured 2026-12-23,
+/// docs/windows-notes.md). Elsewhere it is Tauri's own.
+#[must_use]
+pub fn loading_page() -> tauri::WebviewUrl {
+    match app_url(LOADING_PATH).parse() {
+        Ok(url) if cfg!(windows) => tauri::WebviewUrl::External(url),
+        _ => tauri::WebviewUrl::App("index.html".into()),
+    }
+}
+
+/// The file of the app's bundled frontend that a request on the app's scheme is for ([`LOADING_PATH`]): `index.html`
+/// for the loading page itself, `None` for the app's pages.
+#[must_use]
+pub fn loading_file(path: &str) -> Option<&str> {
+    let file = path.strip_prefix(LOADING_PATH)?;
+    Some(if file.is_empty() { "index.html" } else { file })
+}
+
+/// Whether `url` is the loading page ([`loading_page`]; Tauri's own scheme: `tauri://localhost`, on Windows
+/// `http://tauri.localhost/`), not one of the app's pages.
 #[must_use]
 pub fn is_loading_page(url: &Url) -> bool {
-    url.scheme() == "tauri" || url.host_str() == Some("tauri.localhost")
+    let host = url.host_str();
+    url.scheme() == "tauri"
+        || host == Some("tauri.localhost")
+        || (host == Some(APP_HOST) && url.path().starts_with(LOADING_PATH))
 }
 
 /// Size of the windows that documents (a PDF behind a `target=_blank` link) open in.
@@ -627,6 +657,8 @@ mod tests {
     fn the_loading_page_is_told_from_the_apps_pages() {
         assert!(is_loading_page(&"http://tauri.localhost/".parse().unwrap()));
         assert!(is_loading_page(&"tauri://localhost/index.html".parse().unwrap()));
+        assert!(is_loading_page(&"http://app.localhost/__noirapi/loading/".parse().unwrap()));
+        assert!(!is_loading_page(&"http://app.localhost/?next=/__noirapi/loading/".parse().unwrap()));
         assert!(!is_loading_page(&"http://app.localhost/".parse().unwrap()));
         assert!(!is_loading_page(&"https://example.com/".parse().unwrap()));
     }
@@ -735,6 +767,15 @@ mod tests {
         assert_eq!(target(&url("https://example.com/help")), Target::Outside);
         assert_eq!(target(&url("http://example.com/")), Target::Outside);
         assert_eq!(target(&url("mailto:office@example.com")), Target::Outside);
+    }
+
+    #[test]
+    fn the_loading_page_and_its_files_come_from_the_bundled_frontend() {
+        assert_eq!(loading_file("/__noirapi/loading/"), Some("index.html"));
+        assert_eq!(loading_file("/__noirapi/loading/img/logo.svg"), Some("img/logo.svg"));
+        assert_eq!(loading_file("/"), None);
+        assert_eq!(loading_file(PAINTED_PATH), None);
+        assert_eq!(loading_file("/docs/__noirapi/loading/"), None);
     }
 
     #[test]

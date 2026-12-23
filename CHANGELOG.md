@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **No white flash between the loading page and the app.** On Windows an app with a loading page of its own turned
+  white for a moment before its first page. The loading page is now served on the app's own address
+  (`http://app.localhost/__noirapi/loading/`), and WebView2 keeps it on screen until the first page has painted. A
+  loading page that uses other files of `desktop/frontend/` must name them by relative path (`logo.svg`, not
+  `/logo.svg`).
 - **PHP 8.5.14**, a security release (from 8.5.13). Among its fixes: OPcache's restart and compilation with several
   threads, which is how the shell runs PHP, temporary files left behind by aborted requests, and memory errors in
   mbstring, DOM, mysqlnd and PDO.

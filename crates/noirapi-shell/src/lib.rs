@@ -31,7 +31,8 @@
 //!    so WebView2's own start (a blank window, white or dark, for a moment after the page has loaded) is never seen;
 //!    at most [`REVEAL_TIMEOUT`] later.
 //! 3. The first pages are requested once (warm-up: OPcache compiles while WebView2 is still starting).
-//! 4. Once the loading page is on screen, the window goes to the app's `/`; the spinner stays until that page paints.
+//! 4. Once the loading page is on screen, the window goes to the app's `/`; the spinner stays until that page paints
+//!    (on Windows the loading page is on the app's own origin for that: [`webview::loading_page`]).
 //! 5. Closing the main window ends the app, its document windows with it. On exit PHP stops (best effort: a request
 //!    still running is not waited for long).
 //!
@@ -74,6 +75,8 @@
 //!   timer's thread that could wait for the main thread while the main thread waited for the lock, for good.
 //! - CHANGES 2026-12-22: closing the app while a service is in a call, or while PHP starts or warms up, stops PHP or
 //!   ends the process at once ([`stop`]); it went on to a normal exit with a PHP thread inside a request.
+//! - CHANGES 2026-12-23: Windows: the loading page is served on the app's scheme ([`loading_file`]), so the window is
+//!   no longer white for a moment between it and the app's first page.
 
 mod alert;
 // the registry check and the port watch run on Windows only (WebView2), GTK's on Linux; the tests run everywhere
@@ -488,7 +491,7 @@ pub fn run(config: ShellConfig, context: tauri::Context<Wry>) {
             if !cfg!(debug_assertions) {
                 guard::block_gtk_inspector();
             }
-            let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+            let builder = WebviewWindowBuilder::new(app, "main", webview::loading_page())
                 .title(title)
                 .inner_size(window.width, window.height)
                 .min_inner_size(window.min_width, window.min_height)
@@ -614,8 +617,8 @@ fn end_now(code: u32) -> ! {
     std::process::exit(i32::try_from(code).unwrap_or(1))
 }
 
-/// One request on the app's scheme: handed to a PHP thread, answered from there; the loading page's "painted" signal
-/// is the shell's own.
+/// One request on the app's scheme: handed to a PHP thread, answered from there; the loading page (Windows) and its
+/// "painted" signal are the shell's own.
 fn serve(handle: &AppHandle, webview: &str, request: http::Request<Vec<u8>>, responder: UriSchemeResponder) {
     // the loading page has painted (webview::PAINTED_PATH): its window goes on screen. Answered by the shell, not PHP.
     if request.uri().path() == webview::PAINTED_PATH {
@@ -628,6 +631,11 @@ fn serve(handle: &AppHandle, webview: &str, request: http::Request<Vec<u8>>, res
         responder.respond(to_http(Response { status: 204, ..Response::default() }));
         return;
     }
+    // before PHP is up, and when it does not start
+    if let Some(file) = webview::loading_file(request.uri().path()) {
+        responder.respond(loading_file(handle, file));
+        return;
+    }
     let Some(php) = handle.state::<PhpState>().get() else {
         responder.respond(to_http(Response::text(503, "The app is starting.")));
         return;
@@ -637,6 +645,18 @@ fn serve(handle: &AppHandle, webview: &str, request: http::Request<Vec<u8>>, res
         sign_in(&handle, &label, &mut response);
         responder.respond(to_http(response));
     });
+}
+
+/// The loading page or a file of its (the app's `frontendDist`, compiled into the exe), as Tauri would serve it on its
+/// own origin. Not kept by the browser: an update of the app may bring another one.
+fn loading_file(handle: &AppHandle, file: &str) -> http::Response<Cow<'static, [u8]>> {
+    let Some(asset) = handle.asset_resolver().get_for_scheme(file.to_string(), false) else {
+        return to_http(Response::text(404, "Not found."));
+    };
+    let mut headers =
+        vec![("Content-Type".to_string(), asset.mime_type), ("Cache-Control".to_string(), "no-store".to_string())];
+    headers.extend(asset.csp_header.map(|csp| ("Content-Security-Policy".to_string(), csp)));
+    to_http(Response { status: 200, headers, body: asset.bytes, ..Response::default() })
 }
 
 /// A sign-in in the browser that PHP asked for ([`signin`]): started for the window `label`; a request it cannot

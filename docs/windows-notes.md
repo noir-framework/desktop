@@ -14,8 +14,16 @@ What building and checking the shell on Windows 11 (WebView2, PHP 8.5.13 thread-
   features; every window of an app must have the same arguments).
 - Two `requestAnimationFrame`s mean a frame was produced, not that it reached the screen: 1 start in 3 still showed
   ~100 ms of blank. Two frames plus 100 ms showed the spinner first in 5 starts of 5.
-- Between the loading page (Tauri's own origin) and the app's first page (`app.localhost`) there is no paint holding:
-  one frame of the window's page colour.
+- With the loading page on another origin (Tauri's own) than the app's first page (`app.localhost`) nothing holds it on
+  screen until that page has painted. Measured on 2026-12-23 from the screen itself, WebView2 159, dark mode: with the
+  default loading page the page colour showed in between, with an app's own loading page (a background, a blurred
+  outline) white for 30-70 ms in 12 starts of 12. That page was not on screen yet either when it said it had painted
+  (#121212 for 100-180 ms). Neither the colour given to WebView2 before it is created (`background_color` on the
+  builder) nor 400 ms more before the first page helped. With the loading page on the app's own origin
+  (`webview::loading_page`) the white was gone in 30 starts of 30 (24 dark, 6 light); the blank before the loading page
+  still showed for 30-100 ms in 5 of the 24 dark ones (#121212, close to the page colour).
+- `PrintWindow` renders the window anew and lags behind the screen; `CopyFromScreen` of a few rows once a frame shows
+  what a person sees.
 
 ## PHP in a phar, on threads
 
