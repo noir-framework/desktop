@@ -9,6 +9,10 @@
   cancels the event `noirapi:open` (an edit not saved yet). Windows only so far.
   `Services::new` takes a third argument, what the shell does with PHP's answers to a service; an app that uses only
   `ShellConfig` changes nothing.
+- **One running copy, for an app that wants it:** `.single_instance(true)`. Starting the app again brings its window
+  back instead of opening a second copy on the same data, with its services and page timers running twice. It is per
+  identifier, so a test build with its own runs beside the installed app, and a start while the app is still closing
+  waits for it. Off by default; Windows only so far (`tauri-plugin-single-instance`).
 - **A sealed build stops when the shell has uncommitted changes.** The builds copy the shell's working tree, so an app
   built while someone worked on the shell got unfinished code. `build.sh` names the changes and the commit that goes in;
   `ALLOW_DIRTY=1` builds anyway, and `UNSEALED=1` builds are not checked.

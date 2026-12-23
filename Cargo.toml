@@ -19,6 +19,8 @@ noirapi-shell = { path = "crates/noirapi-shell" }
 noirapi-shell-php = { path = "crates/noirapi-shell-php" }
 tauri = { version = "=2.13.1", features = [] }
 tauri-build = { version = "=2.8.1", features = [] }
+# Windows: one running copy of an app (noirapi-shell single.rs); on Linux it would add D-Bus and 33 crates
+tauri-plugin-single-instance = "2.5.5"
 serde_json = "1.0.157"
 getrandom = "0.4.4"
 iana-time-zone = "0.1.65"
@@ -30,11 +32,14 @@ tiny_http = "0.12"
 gtk = "0.19"
 # Windows: WebView2's policies in the registry (noirapi-shell guard.rs); already in the tree through tauri-build
 winreg = "0.56"
-# Windows: WebView2's listening ports (noirapi-shell guard.rs), the window in front (notify.rs); already in the tree through tokio
+# Windows: WebView2's listening ports (noirapi-shell guard.rs), the window in front (notify.rs), a closing copy
+# (single.rs); already in the tree through tokio
 windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_NetworkManagement_IpHelper",
+    "Win32_Security",
     "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
 ] }
 # Windows: notifications (noirapi-shell notify.rs)

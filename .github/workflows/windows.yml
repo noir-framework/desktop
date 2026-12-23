@@ -229,6 +229,13 @@ jobs:
         timeout-minutes: 30
         run: ./.github/scripts/close-tests.ps1 -Exe target/debug/hello.exe -Base "$env:LOCALAPPDATA\org.noirapi.hello" -Out smoke
 
+      # ShellConfig::single_instance: a second start, and one while the first copy is closing
+      - name: Single instance
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        shell: powershell
+        run: ./.github/scripts/single-instance-test.ps1 -Exe target/debug/hello.exe
+
       # X-Noirapi-Notify: what Windows shows, and what a click does (Windows PowerShell: pwsh has no WinRT)
       - name: Notifications
         if: ${{ !cancelled() }}

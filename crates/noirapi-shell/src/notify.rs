@@ -133,12 +133,7 @@ fn clicked(handle: &AppHandle<Wry>, open: Option<String>) {
     let app = handle.clone();
     let _ = handle.run_on_main_thread(move || {
         let Some(window) = app.get_webview_window("main") else { return };
-        let _ = window.unminimize();
-        // on top of the other programs' windows: Windows refuses set_focus here (the notification keeps the focus), and
-        // a window that was only behind another one would stay there
-        let _ = window.set_always_on_top(true);
-        let _ = window.set_always_on_top(false);
-        let _ = window.set_focus();
+        crate::bring_back(&window);
         let Some(path) = open else { return };
         // the app's page may keep its place; another site's (the hosted sign-in) is not asked
         let ours = window.url().is_ok_and(|url| crate::webview::target(&url) == crate::webview::Target::App);

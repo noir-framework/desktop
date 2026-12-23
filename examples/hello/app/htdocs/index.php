@@ -50,6 +50,19 @@ if (getenv('NOIRAPI_SELFTEST') === 'notify') {
     return;
 }
 
+// CI (.github/scripts/single-instance-test.ps1): a request that still runs when the window closes
+if (getenv('NOIRAPI_SELFTEST') === 'slow-end') {
+    if (str_starts_with((string) $_SERVER['REQUEST_URI'], '/slow')) {
+        sleep(20);
+
+        return;
+    }
+    // not in the warm-up: only a page in the window runs scripts
+    echo "<!doctype html><title>Slow end</title><h1>Slow end</h1><script>setInterval(() => fetch('/slow'), 1000);</script>";
+
+    return;
+}
+
 $rows = [
     'PHP'          => PHP_VERSION . (PHP_ZTS ? ' ZTS' : ' NTS') . ' ' . PHP_OS_FAMILY . ', SAPI ' . PHP_SAPI,
     'host'         => (string) ($_SERVER['HTTP_HOST'] ?? ''),

@@ -77,6 +77,7 @@
 //!   ends the process at once ([`stop`]); it went on to a normal exit with a PHP thread inside a request.
 //! - CHANGES 2026-12-23: Windows: the loading page is served on the app's scheme ([`loading_file`]), so the window is
 //!   no longer white for a moment between it and the app's first page.
+//! - CHANGES 2026-12-23: [`ShellConfig::single_instance`]: a second start brings the running app's window back (`single`).
 //! - CHANGES 2026-12-23: desktop notifications PHP asks for (`X-Noirapi-Notify`, `notify`), in the window's requests and
 //!   the services'.
 
@@ -88,6 +89,8 @@ mod guard;
 mod loopback;
 mod notify;
 mod signin;
+#[cfg(windows)]
+mod single;
 pub mod webview;
 
 use std::borrow::Cow;
@@ -150,6 +153,8 @@ pub struct ShellConfig {
     pub remote: Option<RemotePages>,
     /// the title of the main window and document windows' first one; `None`: `productName` ([`ShellConfig::title`])
     pub title: Option<String>,
+    /// one running copy of the app ([`ShellConfig::single_instance`])
+    pub single_instance: bool,
     /// the app's own threads that call its PHP ([`ShellConfig::service`])
     services: ServiceList,
 }
@@ -212,6 +217,7 @@ impl ShellConfig {
             desktop_pages: true,
             remote: None,
             title: None,
+            single_instance: false,
             services: ServiceList::default(),
         }
     }
@@ -299,6 +305,16 @@ impl ShellConfig {
     #[must_use]
     pub fn title(mut self, title: &str) -> Self {
         self.title = Some(title.to_string());
+        self
+    }
+
+    /// `true`: starting the app while it runs brings its window back instead of starting a second copy. For an app
+    /// whose copies would get in each other's way: they share the data folder, and each runs the services and the
+    /// pages' timers. Off by default. Per identifier (`tauri.conf.json`), so a test build with its own runs beside the
+    /// installed app. A start while the app is still closing waits for it. Windows only so far.
+    #[must_use]
+    pub fn single_instance(mut self, on: bool) -> Self {
+        self.single_instance = on;
         self
     }
 
@@ -473,7 +489,12 @@ pub fn run(config: ShellConfig, context: tauri::Context<Wry>) {
     let _ = TITLE.set(window_title(&config, &name));
     let window = config.window;
     let app_name = name.clone();
-    let built = tauri::Builder::default()
+    #[cfg(windows)]
+    let single = config.single_instance;
+    let builder = tauri::Builder::default();
+    #[cfg(windows)]
+    let builder = if single { single::once(builder, &context.config().identifier) } else { builder };
+    let built = builder
         .manage(PhpState::default())
         .manage(ServicesState::default())
         .register_asynchronous_uri_scheme_protocol(webview::SCHEME, |ctx, request, responder| {
@@ -524,7 +545,7 @@ pub fn run(config: ShellConfig, context: tauri::Context<Wry>) {
         Err(e) => alert_and_end(|| alert::no_window(&name, &e.to_string())),
     };
 
-    app.run(|handle, event| match event {
+    app.run(move |handle, event| match event {
         // the main window has gone: the app ends, and its document windows close with it. Tauri ends only once every
         // window is closed, so a PDF still open, perhaps behind other windows, kept a process with no main window.
         RunEvent::WindowEvent { label, event: WindowEvent::Destroyed, .. } if label == "main" => {
@@ -533,6 +554,10 @@ pub fn run(config: ShellConfig, context: tauri::Context<Wry>) {
         }
         RunEvent::Exit => {
             EXITING.store(true, Ordering::SeqCst);
+            #[cfg(windows)]
+            if single {
+                single::ending(&handle.config().identifier);
+            }
             let services = handle.state::<ServicesState>().0.lock().unwrap_or_else(PoisonError::into_inner).take();
             if let Some(services) = services {
                 noirapi_shell_php::embed::note("exit: stopping the services");
@@ -929,6 +954,16 @@ fn reveal(window: &WebviewWindow<Wry>) {
     }
 }
 
+/// Puts a window the user asked for on top, minimised or behind other programs' windows, and gives it the keyboard if
+/// Windows allows it: after a click on a notification it does not (`docs/windows-notes.md`), and a window that was
+/// only behind another one would then stay there; always-on-top, set and taken off again, needs no such right.
+fn bring_back(window: &WebviewWindow<Wry>) {
+    let _ = window.unminimize();
+    let _ = window.set_always_on_top(true);
+    let _ = window.set_always_on_top(false);
+    let _ = window.set_focus();
+}
+
 /// Takes `label` out of `labels`: whether it was there. The lock is free again on return: off the main thread, asking
 /// a window anything (`is_visible`) waits for the main thread, which may itself be waiting for this lock.
 fn take_label(labels: &Mutex<Vec<String>>, label: &str) -> bool {
@@ -1148,6 +1183,9 @@ fn start_php(handle: &AppHandle, config: &ShellConfig) -> Result<String, StartEr
     let php = Php::start(&options)?;
     noirapi_shell_php::embed::note(&startup_note(since_launch(), cfg!(target_os = "linux")));
     noirapi_shell_php::embed::note(&checked);
+    if config.single_instance && cfg!(not(windows)) {
+        noirapi_shell_php::embed::note("single instance: only on Windows so far");
+    }
     if let Some(dropped) = DROPPED.get().filter(|dropped| !dropped.is_empty()) {
         noirapi_shell_php::embed::note(&format!("webview: a release build ignores {}", dropped.join(", ")));
     }

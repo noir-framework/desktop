@@ -58,7 +58,7 @@ Measured on 2026-12-23, Windows 11 23H2 (`.github/scripts/notify-test.ps1`):
   registered for the app's identifier), which the shell does not have; with one, a click after the app has closed could
   also start it.
 - Order among windows needs no such right: always-on-top, set and taken off again, puts the window over the others
-  (`notify::clicked`), also when it was not minimised but covered.
+  (`bring_back`), also when it was not minimised but covered.
 - Under "do not disturb", which a new Windows account starts in (GitHub's machines), a notification goes to the list
   without being shown; `Show` reports nothing.
 - The notification's window is in neither `EnumWindows` nor UI Automation's root; `FindWindowEx` finds it (class
