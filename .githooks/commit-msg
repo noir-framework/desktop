@@ -1,4 +1,12 @@
 #!/bin/sh
 # Checks the message against commitlint.config.js before the commit is made (CONTRIBUTING.md). Turn it on once per
 # clone: git config core.hooksPath .githooks
-exec npx --yes -p @commitlint/cli@21.3.0 -p @commitlint/config-conventional@21.3.0 commitlint --edit "$1"
+#
+# commitlint comes from package-lock.json, every package by its hash, and none of them may run a script of its own when
+# it is installed: this runs on the developer's PC, outside any container.
+set -eu
+cd "$(git rev-parse --show-toplevel)"
+if [ ! node_modules/.package-lock.json -nt package-lock.json ]; then
+    npm ci --ignore-scripts --no-audit --no-fund --silent
+fi
+exec node_modules/.bin/commitlint --edit "$1"

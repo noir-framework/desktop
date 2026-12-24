@@ -1,0 +1,9 @@
+{
+  "name": "noirapi-desktop-commitlint",
+  "description": "commitlint for .githooks/commit-msg and .github/workflows/commits.yml, with every package it brings pinned in package-lock.json",
+  "private": true,
+  "devDependencies": {
+    "@commitlint/cli": "21.3.0",
+    "@commitlint/config-conventional": "21.3.0"
+  }
+}

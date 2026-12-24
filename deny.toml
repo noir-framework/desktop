@@ -7,6 +7,8 @@ all-features = false
 # unmaintained crates deep in Tauri's tree are reported, not failed: we cannot replace them from here
 unmaintained = "workspace"
 ignore = []
+# a version its author took back
+yanked = "deny"
 
 [licenses]
 # the licences in Tauri's dependency tree (2026-11-27); a new one fails the gate until it is reviewed and added

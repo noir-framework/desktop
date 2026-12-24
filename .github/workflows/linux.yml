@@ -41,11 +41,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: app.phar (stage-app.sh)
         run: |
-          docker run --rm -e PHP_BIN=php -v "$PWD:/src" -w /src php:8.5-cli-bookworm bash -c \
+          docker run --rm -e PHP_BIN=php -v "$PWD:/src" -w /src php:8.5-cli-bookworm@sha256:a46a30aa1caf32c10565e24aba8c311842c48befea929bfe8881f4aaa6dd056d bash -c \
             "apt-get update -qq && apt-get install -y -qq rsync > /dev/null && build/scripts/stage-app.sh examples/hello \
              && chown -R $(id -u):$(id -g) examples/hello/build"
           ls -la examples/hello/build
@@ -54,7 +56,7 @@ jobs:
       # Docker), kept in GitHub's cache as one compressed `docker save` until their Dockerfiles change
       - name: Build images from the cache
         id: images
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/linux-images.tar.zst
           key: linux-images-${{ hashFiles('build/docker/php-linux.Dockerfile', 'build/docker/php-linux-pick.sh', 'build/docker/tauri-linux.Dockerfile') }}
@@ -78,7 +80,7 @@ jobs:
         run: docker save "$PHP_IMAGE" "$TAURI_IMAGE" | zstd -T0 -3 > ~/linux-images.tar.zst && ls -la ~/linux-images.tar.zst
 
       - if: steps.images.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/linux-images.tar.zst
           key: ${{ steps.images.outputs.cache-primary-key }}
@@ -209,7 +211,7 @@ jobs:
 
       - name: Upload the run's logs and screenshots
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: hello-linux
           path: smoke/

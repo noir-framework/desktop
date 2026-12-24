@@ -11,7 +11,7 @@
 ARG PHP_IMAGE=noirapi-desktop-php-linux:8.5.14-ts
 FROM ${PHP_IMAGE} AS php
 
-FROM rust:1.100.1-slim-bookworm
+FROM rust:1.100.1-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a
 
 ARG TAURI_CLI_VERSION=2.13.1
 

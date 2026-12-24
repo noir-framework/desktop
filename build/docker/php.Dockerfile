@@ -18,7 +18,7 @@
 # vcruntime140_1.dll, msvcp140.dll), present on current Windows 10/11.
 #
 # 2026-11-28: the thread-safe build instead of NTS, for PHP inside the shell.
-FROM debian:bookworm-20261218-slim
+FROM debian:bookworm-20261218-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 
 ARG PHP_VERSION=8.5.14
 ARG PHP_SHA256=4240f63b893efe5c1096a943ad15f2086423e6a72337d8087d33255b8fcc00c3

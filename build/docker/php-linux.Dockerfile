@@ -16,7 +16,7 @@
 # app's exe needs as well, as long as the shell is built on a newer one.
 #
 # 2026-11-28: created, for the Linux build (Debian's libphp is not thread-safe and has no phar).
-FROM debian:bookworm-20261218-slim
+FROM debian:bookworm-20261218-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 
 ARG PHP_VERSION=8.5.14
 ARG PHP_SHA256=1aa2b57cb65747377cb76c54c21780b6fb5b1906af431f8e2812e5ab3435e17e

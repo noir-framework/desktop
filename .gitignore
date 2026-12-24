@@ -1,3 +1,4 @@
+/node_modules/
 /target/
 # per app: staged app, PHP runtime, build id, installers (build/scripts/build.sh)
 /examples/*/build/

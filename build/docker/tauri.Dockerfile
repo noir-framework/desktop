@@ -8,7 +8,7 @@
 # them, so a change to the tools does not rebuild the toolchain.
 # trixie, not bookworm: Tauri's NSIS template includes Win\RestartManager.nsh, which bookworm's NSIS 3.08 lacks
 # (trixie has NSIS 3.11)
-FROM rust:1.100.1-slim-trixie
+FROM rust:1.100.1-slim-trixie@sha256:ad7ede69a91f2774ba938f9beeb7971568f056854f269b7be7b27cfb4d72062e
 
 ARG TAURI_CLI_VERSION=2.13.1
 ARG CARGO_XWIN_VERSION=0.25.0

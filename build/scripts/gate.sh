@@ -11,7 +11,8 @@
 # | composer audit      | cargo deny check (advisories, licences, bans, sources: deny.toml)          |
 # | unused dependencies | cargo machete                                                              |
 # | build scripts       | tauri-config-test.php (whose installer settings win), app-name-test.sh,    |
-# |                     | clean-tree-test.sh                                                         |
+# |                     | clean-tree-test.sh, stage-mounts-test.sh (what staging sees of this PC)    |
+# | supply chain        | pins-test.sh: actions and images pinned by their content                   |
 #
 # The source is copied into the container, so nothing is written to the repo. The example app needs what its build
 # would make (a build id, the loading page, icons); placeholders stand in for those, and its bundle resources (PHP,
@@ -40,7 +41,7 @@ capped_run gate \
     "$TAURI_IMAGE" bash -euc '
         mkdir -p /work/shell
         cd /src
-        tar -cf - --exclude=./target --exclude=gen --exclude=dist --exclude=.git . | tar -xf - -C /work/shell
+        tar -cf - --exclude=./target --exclude=gen --exclude=dist --exclude=.git --exclude=./node_modules . | tar -xf - -C /work/shell
         cd /work/shell
         for app in examples/*/; do
             mkdir -p "$app/build/frontend"
@@ -60,6 +61,8 @@ capped_run gate \
         step php build/scripts/tauri-config-test.php
         step bash build/scripts/app-name-test.sh
         step bash build/scripts/clean-tree-test.sh
+        step bash build/scripts/stage-mounts-test.sh
+        step bash build/scripts/pins-test.sh
         step cargo deny --locked check
         step cargo machete
         if [ "$OUTDATED" = "--outdated" ]; then
