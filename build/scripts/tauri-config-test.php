@@ -45,6 +45,14 @@ same('the shell\'s install mode', 'currentUser', $shell->windows->nsis->installM
 same('Tauri\'s WebView2 step is off', ['type' => 'skip'], $shell->windows->webviewInstallMode ?? null);
 same('the publisher', 'Example Ltd', $shell->publisher ?? null);
 
+$ipc = config($plain)->app->security->capabilities ?? null;
+same('no page has IPC', [[], []], [$ipc[0]->windows ?? null, $ipc[0]->permissions ?? null]);
+same('one capability, so Tauri does not take every file', 1, is_array($ipc) ? count($ipc) : 0);
+$own = config('{"app":{"security":{"csp":null,"capabilities":["mine"]}}}')->app->security->capabilities ?? null;
+same('an app that lists its own keeps them', ['mine'], $own);
+$none = config('{"app":{"security":{"capabilities":[]}}}')->app->security->capabilities ?? null;
+same('an empty list is no list', 1, is_array($none) ? count($none) : 0);
+
 $app = config('{"bundle":{"windows":{"nsis":{"languages":["German","English"],"custom":{}}}}}')->bundle->windows->nsis ?? null;
 same('the app\'s languages replace the shell\'s', ['German', 'English'], $app->languages ?? null);
 same('the app keeps the hooks', $hooks, $app->installerHooks ?? null);

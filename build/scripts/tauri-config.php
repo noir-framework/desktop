@@ -7,7 +7,7 @@
  *   php tauri-config.php <app's tauri.conf.json>     PUBLISHER, COPYRIGHT and USER_TAURI_CONFIG from the environment
  *
  * Which wins, lowest first:
- * 1. the shell's installer settings (below), the same for every app;
+ * 1. the shell's settings (below: the installer's, and no Tauri IPC for any page), the same for every app;
  * 2. the app's own tauri.conf.json, key by key: an app that sets one of them keeps its own;
  * 3. the publisher and copyright (desktop.conf or the environment): never the shell's, never tauri.conf.json's;
  * 4. USER_TAURI_CONFIG: what the person running build.sh gave as TAURI_CONFIG (a test identifier, say).
@@ -32,6 +32,20 @@ if (!$user instanceof stdClass) {
 }
 
 $config = (object) [
+    'app' => (object) [
+        'security' => (object) [
+            // no page gets Tauri's IPC. The app's own pages count as local to Tauri on Windows, so a capability meant for
+            // the loading page (core:default, in src-tauri/capabilities/) was theirs too, and a script injected into
+            // one could have used it. Tauri takes every file in capabilities/ while this list is empty, so it names
+            // one that allows nothing. An app that needs IPC lists its own capabilities in its tauri.conf.json.
+            'capabilities' => ($app->app->security->capabilities ?? []) ?: [(object) [
+                'identifier' => 'no-ipc',
+                'description' => 'No page needs Tauri.',
+                'windows' => [],
+                'permissions' => [],
+            ]],
+        ],
+    ],
     'bundle' => (object) [
         'windows' => (object) [
             // the hooks install WebView2 when it is missing: Tauri's own step cannot download over HTTPS from a Linux

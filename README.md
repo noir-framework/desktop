@@ -26,7 +26,7 @@ desktop/
   desktop.conf                 what to stage and how: APP_ROOT, STAGE_PATHS, CONFIG_NAME, PHP_EXTENSIONS, BIN_NAME,
                                PUBLISHER (and COPYRIGHT), PRE_STAGE / POST_STAGE hooks (see examples/hello/desktop.conf)
   src-tauri/                   the app's Tauri crate: main.rs (a ShellConfig), tauri.conf.json (name, identifier,
-                               icons, resources: the installer settings come from the shell), capabilities/, Cargo.lock
+                               icons, resources: the installer settings come from the shell), Cargo.lock
   templates/<config>.neon.tpl  the app's desktop config (optional), prebuilt into the archive
   templates/router.app.php     the app's router rules (optional), e.g. an SPA's history fallback
   frontend/index.html          its own loading page (optional; else build/templates/frontend); its files by relative path
@@ -204,7 +204,8 @@ its `PRE_STAGE` such as an npm build, the phar) runs in one too (`build/docker/s
 7. An app's own services (`.service(name, |service| …)`, e.g. a connector to another program on the PC) start on
    threads of their own once the warm-up is done. `service.call(request)` runs a request in the app's PHP with
    `X-Noirapi-Shell: <token>`, a token made at each launch that PHP also gets as `getenv('NOIRAPI_SHELL_TOKEN')`, so
-   the app serves its internal routes only on a match (`hash_equals`). The shell takes that header out of every
+   the app serves its internal routes only on a match (`hash_equals`), and never when its own token is empty: the same
+   code on a web server has none, and `hash_equals('', '')` is true. The shell takes that header out of every
    request from the window, under any spelling PHP reads alike. A service's calls appear in `php.log` only when they
    fail (400 and up). On exit, `service.wait(timeout)` returns true and calls answer 503. The shell waits up to 2 s
    for the services (`SERVICE_STOP_TIMEOUT`), then stops PHP. Release builds abort on a panic, so a service returns
@@ -236,7 +237,7 @@ What every app gets, each part switchable in `ShellConfig` (`crates/noirapi-shel
 | Downloads | A download (`Content-Disposition: attachment`) is saved in the user's Downloads, or Documents for an app that sets it (Windows' known folders, so a redirected or OneDrive one counts), with " (2)", " (3)"… when the name is taken there, and shown selected in Explorer once finished. | `.download_folder(DownloadFolder::Documents)`; `.show_downloads(false)`: no Explorer |
 | Links outside the app | http(s) and `mailto:` links open in the PC's browser or mail program. Local servers (any port), `file:` and the like are refused, in the window and as new windows. | always |
 | The window title | The main window, and a document window until its document's title arrives, are titled with the app's own name, not `productName`, which is also the install folder (`%LOCALAPPDATA%\<productName>\`) and the name in Settings > Apps: a side-by-side test install "Acme (test)" still says "Acme" in its title bar and taskbar. | `.title("Acme")` (default: `productName`) |
-| The app's sign-in to its hosted service | `.remote_pages("https://example.com", &["/", "/users/*", "/oauth/authorize"])`: those pages of that one origin (exact paths, or a prefix ending in `*`) stay in the window, so an OAuth sign-in ends back on `http://app.localhost/...`; the rest of that origin, and a new window for one of them, open in the PC's browser. Allowed on a server on this PC only when it is the configured origin (a development server). | `.remote_pages(origin, paths)` (default: none) |
+| The app's sign-in to its hosted service | `.remote_pages("https://example.com", &["/", "/users/*", "/oauth/authorize"])`: those pages of that one `https` origin (exact paths, or a prefix ending in `*`) stay in the window, so an OAuth sign-in ends back on `http://app.localhost/...`; the rest of that origin, and a new window for one of them, open in the PC's browser. Allowed on a server on this PC only when it is the configured origin (a development server). | `.remote_pages(origin, paths)` (default: none) |
 | Only the app in its window | A page's speculation rules (`<script type="speculationrules">`, prefetch on hover) are taken out as the page is read, and a `Speculation-Rules` header is left out of PHP's responses (`webview::NO_PREFETCH_SCRIPT`, `to_http`). WebView2 sends such a prefetch to the network instead of the app's scheme, and Chromium resolves every `*.localhost` to this PC: a server there (e.g. a local nginx on port 80) answered the app's `/` and its page showed in the window. The app's pages come from PHP in the shell, so prefetching saved nothing. | always, debug builds too |
 | Files dropped from Explorer | The page gets them as HTML5 drag-and-drop events (an upload drop zone); Tauri's own drop handler is off. A file dropped anywhere else would navigate to `file:`, which is refused. | always |
 | One running copy | Starting the app while it runs brings its window back, minimised or not, and the second start ends before PHP is started. For an app whose copies would share more than they should: the data folder, services, page timers. Per identifier: a test build with its own runs beside the installed app. A start while the app is still closing waits for it, then opens. Windows only so far. | `.single_instance(true)` (default: off) |
