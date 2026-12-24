@@ -76,13 +76,15 @@ Var NoirapiExe
   ${If} $R0 == ""
     noirapi_webview2_retry:
     DetailPrint "Downloading Microsoft Edge WebView2..."
-    Delete "$TEMP\MicrosoftEdgeWebview2Setup.exe"
+    ; into the installer's own folder (a random name, only for this run), not $TEMP under a name every program knows:
+    ; another one could put its own exe there between the download and the start
+    InitPluginsDir
     ; Windows' own downloader: HTTPS and the PC's proxy settings; "0" = downloaded
-    System::Call 'urlmon::URLDownloadToFileW(p 0, w "${NOIRAPI_WEBVIEW2_SETUP}", w "$TEMP\MicrosoftEdgeWebview2Setup.exe", i 0, p 0) i .r0'
+    System::Call 'urlmon::URLDownloadToFileW(p 0, w "${NOIRAPI_WEBVIEW2_SETUP}", w "$PLUGINSDIR\MicrosoftEdgeWebview2Setup.exe", i 0, p 0) i .r0'
     ${If} $0 == "0"
       DetailPrint "Installing Microsoft Edge WebView2..."
-      ExecWait '"$TEMP\MicrosoftEdgeWebview2Setup.exe" /silent /install' $1
-      Delete "$TEMP\MicrosoftEdgeWebview2Setup.exe"
+      ExecWait '"$PLUGINSDIR\MicrosoftEdgeWebview2Setup.exe" /silent /install' $1
+      Delete "$PLUGINSDIR\MicrosoftEdgeWebview2Setup.exe"
       DetailPrint "Microsoft Edge WebView2 setup finished: $1"
     ${Else}
       DetailPrint "Microsoft Edge WebView2 could not be downloaded: $0"
