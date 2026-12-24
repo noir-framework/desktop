@@ -57,6 +57,10 @@ pub const LOADS_CODE: [&str; 17] = [
     "WEBKIT_INJECTED_BUNDLE_PATH",
 ];
 
+/// OpenSSL's and curl's switches, in PHP and in the web view: a configuration that names libraries to load, and a file that
+/// gets the keys of every https connection.
+pub const TLS_SWITCHES: [&str; 4] = ["OPENSSL_CONF", "OPENSSL_MODULES", "OPENSSL_ENGINES", "SSLKEYLOGFILE"];
+
 /// Where code may come from on Linux, besides the app's own folders ([`watch_code`]): the system's, root's to write.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub const SYSTEM_CODE: [&str; 5] = ["/usr/", "/lib/", "/lib64/", "/lib32/", "/opt/"];
@@ -115,7 +119,7 @@ pub fn watch_pause(watched: Duration) -> Duration {
 /// The variables among `names` a release build removes ([`drop_env`]): WebView2's own (`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`,
 /// `WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER`, `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`, `WEBVIEW2_USER_DATA_FOLDER`, …) and
 /// `WebKitGTK`'s inspector servers (`WEBKIT_INSPECTOR_SERVER`, `WEBKIT_INSPECTOR_HTTP_SERVER`), and `GTK_DEBUG`. Each
-/// is a developer's switch, and each opened an inspector in an installed app. Then [`LOADS_CODE`]. A debug build keeps
+/// is a developer's switch, and each opened an inspector in an installed app. Then [`LOADS_CODE`] and [`TLS_SWITCHES`]. A debug build keeps
 /// them.
 #[must_use]
 pub fn env_overrides(debug: bool, names: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
@@ -129,6 +133,7 @@ pub fn env_overrides(debug: bool, names: impl IntoIterator<Item = OsString>) -> 
             || name.starts_with("WEBKIT_INSPECTOR")
             || name == "GTK_DEBUG"
             || LOADS_CODE.contains(&name.as_str())
+            || TLS_SWITCHES.contains(&name.as_str())
     };
     names.into_iter().filter(|name| name.to_str().is_some_and(switch)).collect()
 }
@@ -269,12 +274,11 @@ mod win {
             entry.dwSize = u32::try_from(size_of::<PROCESSENTRY32W>()).unwrap_or(0);
             let mut more = Process32FirstW(snapshot, &raw mut entry) != 0;
             while more {
-                let name = &entry.szExeFile;
-                let len = name.iter().position(|&unit| unit == 0).unwrap_or(name.len());
+                let name: Vec<u16> = entry.szExeFile.iter().copied().take_while(|&unit| unit != 0).collect();
                 found.push(Process {
                     pid: entry.th32ProcessID,
                     parent: entry.th32ParentProcessID,
-                    exe: String::from_utf16_lossy(&name[..len]),
+                    exe: String::from_utf16_lossy(&name),
                 });
                 more = Process32NextW(snapshot, &raw mut entry) != 0;
             }
@@ -403,6 +407,8 @@ mod tests {
                 "GTK_THEME",
                 "LD_PRELOAD",
                 "GTK_MODULES",
+                "Openssl_Conf",
+                "SSLKEYLOGFILE",
                 "GTK_IM_MODULE",
                 "NOIRAPI_DEVTOOLS_PORT",
                 "MY_WEBVIEW2_X",
@@ -418,6 +424,8 @@ mod tests {
                 "GTK_DEBUG",
                 "LD_PRELOAD",
                 "GTK_MODULES",
+                "Openssl_Conf",
+                "SSLKEYLOGFILE",
             ]
             .map(OsString::from)
         );

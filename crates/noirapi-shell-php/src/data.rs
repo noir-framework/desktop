@@ -13,12 +13,16 @@
 //!   overwritten; the file is replaced whole (written beside it, then renamed).
 //! - CHANGES 2026-11-30: OPcache's file cache is emptied when app.phar changes ([`DataDir::refresh_opcache`]): a deploy
 //!   of only app.phar (same exe, so the same build id) ran the previous app.phar's compiled code.
+//! - CHANGES 2026-12-24: outside Windows the root is this user's alone (0700), and the secret's file is from its first
+//!   byte (it was everyone's to read until its mode was set).
 
 use std::fmt::Write as _;
 use std::fs;
-use std::io;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
+/// The app's secret, in `data\` ([`DataDir::secret`]).
+pub const SECRET_FILE: &str = "secret.key";
 /// The file in `temp\` that remembers which build last used it.
 const BUILD_ID_FILE: &str = ".build-id";
 /// The file in `temp\opcache\` that remembers which app archive its compiled code came from.
@@ -97,6 +101,11 @@ impl DataDir {
     /// `temp\` when `build_id` differs from the one recorded there (a new version may not read an old one's work
     /// files). An empty `build_id` always empties it.
     pub fn prepare(&self, build_id: &str, extra: &[&str]) -> io::Result<()> {
+        fs::create_dir_all(&self.base)?;
+        // Windows' per-user folder is the user's alone; elsewhere a home folder may be open to every account
+        #[cfg(unix)]
+        fs::set_permissions(&self.base, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+
         let temp = self.temp();
         let build = build_id.trim();
         let cached = fs::read_to_string(temp.join(BUILD_ID_FILE)).unwrap_or_default();
@@ -130,7 +139,7 @@ impl DataDir {
     /// The file cannot be read (other than missing) or written, or DPAPI refuses (then the app does not start: it says
     /// so).
     pub fn secret(&self) -> io::Result<String> {
-        let file = self.data().join("secret.key");
+        let file = self.data().join(SECRET_FILE);
         // only a missing file means "no key yet": one that cannot be read now (locked, no access) stops the start
         // instead of being replaced
         let stored = match fs::read(&file) {
@@ -170,13 +179,21 @@ impl DataDir {
             None => secret.to_string(),
         };
         let next = file.with_file_name("secret.key.new");
-        fs::write(&next, content)?;
+        // one that a crash left behind: a new file, so its mode is the one below
+        match fs::remove_file(&next) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
         // no DPAPI outside Windows: readable by this user only, as an SSH key is
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            fs::set_permissions(&next, fs::Permissions::from_mode(0o600))?;
-        }
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut new = options.open(&next)?;
+        new.write_all(content.as_bytes())?;
+        // on disk before it takes the old one's place: after a power cut there is one or the other, never an empty file
+        new.sync_all()?;
+        drop(new);
         fs::rename(&next, file)
     }
 }
@@ -389,6 +406,8 @@ mod tests {
             use std::os::unix::fs::PermissionsExt as _;
             let mode = fs::metadata(dir.data().join("secret.key")).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600, "readable by this user only");
+            let mode = fs::metadata(&base).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700, "and so is the whole root");
         }
         // stored plain outside Windows; on Windows encrypted for this user (dpapi:<hex>), never the key itself
         let stored = fs::read_to_string(dir.data().join("secret.key")).unwrap();

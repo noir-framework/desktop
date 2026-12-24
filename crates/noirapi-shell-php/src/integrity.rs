@@ -148,7 +148,7 @@ fn sha256(mut file: &File) -> io::Result<[u8; 32]> {
         if read == 0 {
             break;
         }
-        hasher.update(&buffer[..read]);
+        hasher.update(buffer.get(..read).unwrap_or_default());
     }
 
     Ok(hasher.finalize().into())

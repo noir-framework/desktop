@@ -19,7 +19,11 @@
 //!   this PC: WebView2 takes https there past the scheme handler, to whatever listens.
 //! - CHANGES 2026-12-23: [`loading_page`]: on Windows the loading page is on the app's own origin ([`LOADING_PATH`]):
 //!   from Tauri's, the window was white for a moment before the app's first page.
+//! - CHANGES 2026-12-24: security review: [`open_outside`] checks the scheme itself, encodes what a command line would
+//!   split, and asks Windows, not Explorer, whose command line an address could write switches into; [`is_app_path`] refuses control characters; [`RemotePages`] are https; a `data:` page
+//!   gets no window of its own ([`new_window`]).
 
+use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -224,11 +228,12 @@ pub fn app_url(path: &str) -> String {
     }
 }
 
-/// Whether `path` is a path of the app (`/…`, with or without a query) and can lead nowhere else: not `//host/…`, and
-/// no backslash, which a browser reads as a slash.
+/// Whether `path` is a path of the app (`/…`, with or without a query) and can lead nowhere else: not `//host/…`, no
+/// backslash, which a browser reads as a slash, and no control character: a browser leaves tabs and line breaks out of
+/// an address, so `/<tab>/host` is `//host` to it.
 #[must_use]
 pub fn is_app_path(path: &str) -> bool {
-    path.starts_with('/') && !path.starts_with("//") && !path.contains('\\')
+    path.starts_with('/') && !path.starts_with("//") && !path.contains(|c: char| c == '\\' || c.is_control())
 }
 
 /// `url`'s place: the app's own pages (the custom scheme: `http://app.localhost`, `app://localhost`; on Linux the
@@ -257,6 +262,14 @@ pub fn target_with(url: &Url, remote: Option<&RemotePages>) -> Target {
     if remote.is_some_and(|pages| pages.contains(url)) { Target::Remote } else { target(url) }
 }
 
+/// Where a link that asks for a new window belongs: as [`target_with`], but a `data:` page gets none. Browsers refuse to
+/// open one from a link, as whoever wrote the link wrote the page too; the shell opens the window itself, so that
+/// check is not made there, and the page would look like the app's.
+#[must_use]
+pub fn new_window(url: &Url, remote: Option<&RemotePages>) -> Target {
+    if url.scheme() == "data" { Target::Refused } else { target_with(url, remote) }
+}
+
 /// Pages of one other origin that stay in the app's window instead of going to the PC's browser
 /// (`ShellConfig::remote_pages`): an app's sign-in to its hosted service, whose last step sends the window back to the
 /// app's own page. Only the listed paths: the rest of that origin is an ordinary web page.
@@ -269,17 +282,21 @@ pub struct RemotePages {
 }
 
 impl RemotePages {
-    /// `origin`: `http(s)://host[:port]`, nothing after the host; `paths`: exact (`/`, `/oauth/authorize`) or a prefix
-    /// ending in `*` (`/users/*`).
+    /// `origin`: `https://host[:port]`, nothing after the host; `paths`: exact (`/`, `/oauth/authorize`) or a prefix
+    /// ending in `*` (`/users/*`). `http` only for a development server on this PC: anyone on the network could put
+    /// their own page in place of one that comes over it, in the app's window, without an address to see.
     ///
     /// # Errors
-    /// The origin is not an http(s) address of a host alone, or a path does not start with `/`.
+    /// The origin is not an https address of a host alone (or http on this PC), or a path does not start with `/`.
     pub fn new(origin: &str, paths: &[&str]) -> Result<Self, String> {
         let url: Url = origin.parse().map_err(|e| format!("remote origin {origin}: {e}"))?;
         if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() || url.path() != "/" {
             return Err(format!(
                 "remote origin {origin}: an http(s) address of a host alone, e.g. https://example.com"
             ));
+        }
+        if url.scheme() == "http" && !url.host_str().is_some_and(is_this_pc) {
+            return Err(format!("remote origin {origin}: https, or a server on this PC"));
         }
         if let Some(bad) = paths.iter().find(|path| !path.starts_with('/')) {
             return Err(format!("remote page {bad}: a path starting with /"));
@@ -314,15 +331,79 @@ fn is_this_pc(host: &str) -> bool {
         || host.starts_with("127.")
 }
 
-/// Hands a web address or `mailto:` to the system (the default browser or mail program): `explorer` on Windows, `open`
-/// on macOS, `xdg-open` on Linux. Only [`Target::Outside`] URLs get here: http(s) or mailto, checked by [`target`].
+/// Hands a web address or `mailto:` to the system (the default browser or mail program): `ShellExecuteEx` on Windows, `open`
+/// on macOS, `xdg-open` on Linux. Only http(s) and mailto, whatever the caller checked: the system would start a program
+/// for a `file:` address, and hand others to whatever is registered for them.
 pub fn open_outside(url: &Url) {
+    let Some(address) = outside_address(url) else { return };
     #[cfg(windows)]
-    let _ = std::process::Command::new("explorer").arg(url.as_str()).spawn();
+    shell_open(&address);
     #[cfg(target_os = "macos")]
-    let _ = std::process::Command::new("open").arg(url.as_str()).spawn();
+    let _ = std::process::Command::new("open").arg(address).spawn();
     #[cfg(all(not(windows), not(target_os = "macos")))]
-    let _ = std::process::Command::new("xdg-open").arg(url.as_str()).spawn();
+    let _ = std::process::Command::new("xdg-open").arg(address).spawn();
+}
+
+/// Opens `address` with the program Windows has for its scheme. Not `explorer <address>`: Explorer reads its command line
+/// by rules of its own, commas between its switches and the paths to open, and an address may hold them all.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn shell_open(address: &str) {
+    use windows_sys::Win32::System::Com::{
+        COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+    };
+    use windows_sys::Win32::UI::Shell::{SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let file: Vec<u16> = address.encode_utf16().chain(std::iter::once(0)).collect();
+    // on a thread of its own, with the COM a program's shell extension may need: the window does not wait for the browser
+    std::thread::spawn(move || {
+        let verb: Vec<u16> = "open\0".encode_utf16().collect();
+        // SAFETY: this new thread's own COM, ended below when it began
+        let com =
+            unsafe { CoInitializeEx(std::ptr::null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32) };
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: u32::try_from(size_of::<SHELLEXECUTEINFOW>()).unwrap_or(0),
+            // NOASYNC: done with the strings and this thread when it returns
+            fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+            lpVerb: verb.as_ptr(),
+            lpFile: file.as_ptr(),
+            nShow: SW_SHOWNORMAL,
+            ..Default::default()
+        };
+        // SAFETY: the struct has its size set, and its two strings are NUL-terminated and outlive the call
+        if unsafe { ShellExecuteExW(&raw mut info) } == 0 {
+            let e = std::io::Error::last_os_error();
+            noirapi_shell_php::embed::note(&format!("link: Windows did not open it: {e}"));
+        }
+        if com >= 0 {
+            // SAFETY: CoInitializeEx succeeded on this thread
+            unsafe { CoUninitialize() };
+        }
+    });
+}
+
+/// `url` as one argument that no program reads as more than an address; `None` for a scheme that is not the web's or
+/// mail's. A page writes the address, and `Url` leaves quotes, spaces and backslashes in a `mailto:` as they are: a
+/// quote would end the argument in the command line Windows builds for the mail program. They go percent-encoded, which
+/// it reads as the same text.
+fn outside_address(url: &Url) -> Option<String> {
+    if !matches!(url.scheme(), "http" | "https" | "mailto") {
+        return None;
+    }
+    let mut address = String::with_capacity(url.as_str().len());
+    for c in url.as_str().chars() {
+        match c {
+            '"' | '\'' | '\\' | '<' | '>' | '|' | '^' | '`' | ' ' => {
+                let _ = write!(address, "%{:02X}", u32::from(c));
+            }
+            // Url has encoded these already
+            c if c.is_control() => return None,
+            c => address.push(c),
+        }
+    }
+
+    Some(address)
 }
 
 /// Where WebKitGTK 4.1 keeps the processes it starts for a window, by distribution: Debian and Ubuntu (x64, arm64),
@@ -729,6 +810,7 @@ mod tests {
 
         assert!(RemotePages::new("https://hosted.example/path", &["/"]).is_err());
         assert!(RemotePages::new("file:///c:/", &["/"]).is_err());
+        assert!(RemotePages::new("http://hosted.example", &["/"]).is_err(), "anyone on the way could change it");
         assert!(RemotePages::new("https://hosted.example", &["users"]).is_err());
     }
 
@@ -772,9 +854,45 @@ mod tests {
     #[test]
     fn an_app_path_leads_nowhere_else() {
         assert!(is_app_path("/") && is_app_path("/statements?new=1"));
-        for other in ["", "statements", "//example.com", "/\\example.com", "https://example.com/"] {
-            assert!(!is_app_path(other), "{other}");
+        for other in [
+            "",
+            "statements",
+            "//example.com",
+            "/\\example.com",
+            "https://example.com/",
+            "/\t/example.com",
+            "/\n/example.com",
+            "/a\r\nSet-Cookie: x",
+        ] {
+            assert!(!is_app_path(other), "{other:?}");
         }
+        // why: this is what a browser makes of it
+        let page = url("http://app.localhost/");
+        assert_eq!(page.join("/\t/example.com").unwrap().host_str(), Some("example.com"));
+    }
+
+    #[test]
+    fn the_system_gets_one_web_or_mail_address_and_nothing_else() {
+        let same = |text: &str| assert_eq!(outside_address(&url(text)).as_deref(), Some(text));
+        same("https://example.com/help?a=1,2&b=%20c#part");
+        same("mailto:office@example.com?subject=Hello%20there&body=a%0Ab");
+        assert_eq!(
+            outside_address(&url(r#"mailto:a" /select,"C:\x y.exe"#)).as_deref(),
+            Some("mailto:a%22%20/select,%22C:%5Cx%20y.exe"),
+            "nothing that ends the argument in the mail program's command line"
+        );
+        for refused in
+            ["file:///c:/windows/system32/calc.exe", "ms-settings:", "javascript:alert(1)", "app://localhost/"]
+        {
+            assert_eq!(outside_address(&url(refused)), None, "{refused}");
+        }
+    }
+
+    #[test]
+    fn a_data_page_gets_no_window_of_its_own() {
+        assert_eq!(new_window(&url("data:text/html,<h1>Sign in</h1>"), None), Target::Refused);
+        assert_eq!(new_window(&url("blob:http://app.localhost/1b9d"), None), Target::App, "a PDF the page made");
+        assert_eq!(new_window(&url("https://example.com/"), None), Target::Outside);
     }
 
     #[test]

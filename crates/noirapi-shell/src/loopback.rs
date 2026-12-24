@@ -17,7 +17,9 @@
 //! History:
 //! - CREATED 2026-11-28: instead of the custom scheme on Linux (the spike in `WSLg`: cookies, redirects, uploads).
 //! - CHANGES 2026-12-01: two `Host` lines are a 400: the gate checked the first, PHP's `HTTP_HOST` was the last.
+//! - CHANGES 2026-12-24: the entry's `to` is held to the same rule as every other path of the app ([`is_app_path`]).
 
+use std::fmt::Write as _;
 use std::io::Cursor;
 use std::sync::Arc;
 use std::thread;
@@ -109,7 +111,7 @@ impl Gate {
         let (path, query) = url.split_once('?').unwrap_or((url, ""));
         if path == ENTER_PATH {
             if param(query, "t").is_some_and(|token| same(&token, &self.token)) {
-                let to = param(query, "to").filter(|to| to.starts_with('/') && !to.starts_with("//"));
+                let to = param(query, "to").filter(|to| crate::webview::is_app_path(to));
                 let set = format!("{COOKIE}={}; Path=/; HttpOnly; SameSite=Lax", self.token);
                 let location = to.unwrap_or_else(|| "/".to_string());
                 return Verdict::Answer {
@@ -199,7 +201,9 @@ fn respond(request: tiny_http::Request, response: Response) {
         .filter(|(name, _)| {
             !["content-length", "transfer-encoding", "connection"].contains(&name.to_ascii_lowercase().as_str())
         })
-        .filter_map(|(name, value)| tiny_http::Header::from_bytes(name.as_bytes(), value.as_bytes()).ok())
+        .filter_map(|(name, value)| {
+            tiny_http::Header::from_bytes(name.as_bytes(), crate::header_value(name, value).as_bytes()).ok()
+        })
         .collect();
     let status = tiny_http::StatusCode(response.status);
     let _ = if let Some(file) = response.file {
@@ -246,9 +250,14 @@ fn url_pairs(query: &str) -> impl Iterator<Item = (String, String)> + '_ {
 
 /// `path` for a query value.
 fn encode(path: &str) -> String {
-    let mut url = Url::parse("http://x/").unwrap_or_else(|_| unreachable!("a fixed URL"));
-    url.query_pairs_mut().append_pair("v", path);
-    url.query().unwrap_or_default().trim_start_matches("v=").to_string()
+    path.bytes().fold(String::with_capacity(path.len()), |mut out, b| {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            out.push(char::from(b));
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+        out
+    })
 }
 
 /// Compares the token in constant time (no early exit on the first different byte).
@@ -322,7 +331,7 @@ mod tests {
     #[test]
     fn the_entry_url_carries_the_path() {
         let loopback = Loopback { origin: "http://127.0.0.1:50000".parse().unwrap(), token: "abc".into() };
-        assert_eq!(loopback.entry("/a b?x=1"), "http://127.0.0.1:50000/__noirapi/enter?t=abc&to=%2Fa+b%3Fx%3D1");
+        assert_eq!(loopback.entry("/a b?x=1"), "http://127.0.0.1:50000/__noirapi/enter?t=abc&to=%2Fa%20b%3Fx%3D1");
         assert!(same("abc", "abc") && !same("abc", "abd") && !same("abc", "ab"));
     }
 }

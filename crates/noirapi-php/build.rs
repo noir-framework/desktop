@@ -7,6 +7,9 @@
 //!
 //! Both are in the build image (`build/docker/tauri.Dockerfile`).
 
+// a build script stops the build by a panic: cargo shows its message
+#![allow(clippy::panic)]
+
 use std::env;
 use std::path::PathBuf;
 use std::process::Command;
@@ -72,6 +75,21 @@ fn case_shims(build: &mut cc::Build) {
     build.include(dir);
 }
 
+/// The C is ours to keep right: on Linux, where the gate compiles it, whatever the compiler doubts stops the build. The
+/// checks at run time (stack, buffer lengths) cost nothing here; clang-cl has its own on by default (`/GS`).
+fn strict(build: &mut cc::Build) {
+    build.flag("-fstack-protector-strong");
+    // the checked string functions need an optimised build
+    if env::var("OPT_LEVEL").is_ok_and(|level| level != "0") {
+        build.define("_FORTIFY_SOURCE", "2");
+    }
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        for flag in ["-Wall", "-Wextra", "-Wformat=2", "-Wshadow", "-Wvla", "-Wno-unused-parameter", "-Werror"] {
+            build.flag(flag);
+        }
+    }
+}
+
 fn unix(build: &mut cc::Build) {
     let php_config = env::var("PHP_CONFIG").unwrap_or_else(|_| "php-config".to_string());
     let output = Command::new(&php_config).arg("--includes").output();
@@ -80,9 +98,11 @@ fn unix(build: &mut cc::Build) {
     };
     for flag in String::from_utf8_lossy(&output.stdout).split_whitespace() {
         if let Some(dir) = flag.strip_prefix("-I") {
-            build.include(dir);
+            // system headers: PHP's are not held to the warnings below
+            build.flag("-isystem").flag(dir);
         }
     }
+    strict(build);
 
     let prefix = Command::new(&php_config)
         .arg("--prefix")

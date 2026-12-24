@@ -3,7 +3,7 @@
 //! inside the shell. PHP starts once per process, so every test shares one [`Php`].
 
 // a test file: a panic in a helper is the failure report (clippy's allow-unwrap-in-tests covers only #[test] fns)
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unreachable, clippy::indexing_slicing)]
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -125,7 +125,7 @@ switch ($path) {
         break;
     case '/probe/shell':
         $sent = $_SERVER['HTTP_X_NOIRAPI_SHELL'] ?? '';
-        echo json_encode(['shell' => hash_equals((string) getenv('NOIRAPI_SHELL_TOKEN'), $sent), 'sent' => $sent]);
+        echo json_encode(['shell' => getenv('NOIRAPI_SHELL_TOKEN') && hash_equals(getenv('NOIRAPI_SHELL_TOKEN'), $sent), 'sent' => $sent]);
         break;
     case '/probe/checksums':
         $files = [];

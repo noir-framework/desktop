@@ -81,6 +81,8 @@
 //! - CHANGES 2026-12-23: [`ShellConfig::single_instance`]: a second start brings the running app's window back (`single`).
 //! - CHANGES 2026-12-23: desktop notifications PHP asks for (`X-Noirapi-Notify`, `notify`), in the window's requests and
 //!   the services'.
+//! - CHANGES 2026-12-24: security review: PHP always gets a service token; a header with letters other than ASCII is sent
+//!   with `_` in their place instead of not at all.
 
 mod alert;
 // the registry check and the port watch run on Windows only (WebView2), GTK's on Linux; the tests run everywhere
@@ -96,6 +98,7 @@ mod update;
 pub mod webview;
 
 use std::borrow::Cow;
+use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
 use std::thread;
@@ -294,9 +297,10 @@ impl ShellConfig {
     /// window for one of them opens in the browser too.
     ///
     /// # Panics
-    /// When `origin` is not `http(s)://host[:port]` or a path does not start with `/`: a mistake in the app's code,
-    /// seen at its first start.
+    /// When `origin` is not `https://host[:port]` (`http` on this PC) or a path does not start with `/`: a
+    /// mistake in the app's code, seen at its first start.
     #[must_use]
+    #[allow(clippy::panic)] // the app's own code is wrong: it cannot start with it
     pub fn remote_pages(mut self, origin: &str, paths: &[&str]) -> Self {
         self.remote =
             Some(RemotePages::new(origin, paths).unwrap_or_else(|e| panic!("ShellConfig::remote_pages: {e}")));
@@ -766,6 +770,30 @@ fn from_http(request: http::Request<Vec<u8>>) -> Request {
     Request { method: parts.method.as_str().to_string(), uri, headers, body }
 }
 
+/// The value of PHP's header `name` as the window takes it: visible ASCII, spaces and tabs. Anything else becomes `_`, with
+/// a line in `php.log`; in a `Location` it is percent-encoded, which is the same address. The header stays: without its `Content-Disposition: attachment; filename="отчёт.html"` a file
+/// would open as a page of the app, and without its `Content-Security-Policy` a page has none.
+fn header_value<'a>(name: &str, value: &'a str) -> Cow<'a, str> {
+    let sendable = |c: char| c == '\t' || c == ' ' || c.is_ascii_graphic();
+    if value.chars().all(sendable) {
+        return Cow::Borrowed(value);
+    }
+    if name.eq_ignore_ascii_case("Location") {
+        let encoded = value.bytes().fold(String::with_capacity(value.len()), |mut out, b| {
+            if b.is_ascii_graphic() {
+                out.push(char::from(b));
+            } else {
+                let _ = write!(out, "%{b:02X}");
+            }
+            out
+        });
+        return Cow::Owned(encoded);
+    }
+    noirapi_shell_php::embed::note(&format!("header {name}: characters other than ASCII are sent as _"));
+
+    Cow::Owned(value.chars().map(|c| if sendable(c) { c } else { '_' }).collect())
+}
+
 /// PHP's answer for the window; a header WebView2 would refuse (not a valid name or value) is left out, and so is
 /// `Speculation-Rules` ([`webview::NO_PREFETCH_SCRIPT`]: their prefetch would not come back here).
 fn to_http(response: Response) -> http::Response<Cow<'static, [u8]>> {
@@ -776,8 +804,9 @@ fn to_http(response: Response) -> http::Response<Cow<'static, [u8]>> {
         if name.eq_ignore_ascii_case("speculation-rules") {
             continue;
         }
+        let value = header_value(name, value);
         if let (Ok(name), Ok(value)) =
-            (http::HeaderName::from_bytes(name.as_bytes()), http::HeaderValue::from_str(value))
+            (http::HeaderName::from_bytes(name.as_bytes()), http::HeaderValue::from_str(&value))
         {
             builder = builder.header(name, value);
         }
@@ -866,7 +895,7 @@ fn app_window<'a, M: tauri::Manager<Wry>>(
     });
     builder = builder.on_new_window(move |url, _features| {
         let url = webview::on_loopback(&url).unwrap_or(url);
-        match webview::target_with(&url, remote()) {
+        match webview::new_window(&url, remote()) {
             // the shell opens the document window itself, once this callback has returned (a WebView2 window built
             // inside one of its own events can deadlock). Handing WebView2 a window (NewWindowResponse::Create) let
             // WebView2 load the link there itself, around the scheme handler: to whatever server listens on this PC
@@ -1215,13 +1244,9 @@ fn start_php(handle: &AppHandle, config: &ShellConfig) -> Result<String, StartEr
     options.env.extend(release_env(cfg!(debug_assertions)));
     options.env.extend(config.env.iter().cloned());
     let services = config.services.take();
-    let token = if services.is_empty() {
-        String::new()
-    } else {
-        let token = noirapi_shell_php::random_hex(32).map_err(|e| early(format!("service token: {e}")))?;
-        options.env.push((service::TOKEN_ENV.to_string(), token.clone()));
-        token
-    };
+    // always, not only for an app with services: PHP that compares a missing token with a missing header finds them equal
+    let token = noirapi_shell_php::random_hex(32).map_err(|e| early(format!("service token: {e}")))?;
+    options.env.push((service::TOKEN_ENV.to_string(), token.clone()));
 
     // Linux: the window reaches PHP over HTTP on loopback (loopback.rs), not the custom scheme
     #[cfg(not(windows))]
@@ -1317,6 +1342,26 @@ mod tests {
         let slow = startup_note(25.3, true);
         assert!(slow.starts_with("startup: PHP up 25.3 s after launch (slow: a desktop portal"));
         assert!(slow.contains("docs/linux-notes.md"));
+    }
+
+    #[test]
+    fn a_header_with_other_letters_is_sent_not_dropped() {
+        let answer = |name: &str, value: &str| {
+            to_http(Response {
+                status: 200,
+                headers: vec![(name.to_string(), value.to_string())],
+                ..Response::default()
+            })
+        };
+        let file = answer("Content-Disposition", "attachment; filename=\"отчёт 1.html\"");
+        assert_eq!(file.headers()["content-disposition"], "attachment; filename=\"_____ 1.html\"");
+        let csp = answer("Content-Security-Policy", "default-src 'self'\u{a0}; script-src 'none'");
+        assert_eq!(csp.headers()["content-security-policy"], "default-src 'self'_; script-src 'none'");
+        assert_eq!(
+            answer("Location", "/клиент?a=1").headers()["location"],
+            "/%D0%BA%D0%BB%D0%B8%D0%B5%D0%BD%D1%82?a=1"
+        );
+        assert_eq!(answer("X-Plain", "as\tit is").headers()["x-plain"], "as\tit is");
     }
 
     #[test]

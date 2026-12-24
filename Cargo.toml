@@ -36,13 +36,16 @@ gtk = "0.19"
 # Windows: WebView2's policies in the registry (noirapi-shell guard.rs); already in the tree through tauri-build
 winreg = "0.56"
 # Windows: WebView2's listening ports (noirapi-shell guard.rs), the window in front (notify.rs), a closing copy
-# (single.rs); already in the tree through tokio
+# (single.rs), a link for the browser (webview.rs); already in the tree through tokio
 windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_NetworkManagement_IpHelper",
     "Win32_Security",
+    "Win32_System_Com",
     "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Registry",
     "Win32_System_Threading",
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
 # Windows: notifications (noirapi-shell notify.rs)
@@ -53,11 +56,21 @@ windows = { version = "0.101", features = ["Data_Xml_Dom", "Foundation", "UI_Not
 # SAFETY comment), noirapi-php (the C table) and Windows calls that need it, no unwrap()/expect() outside tests.
 [workspace.lints.rust]
 unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
 unwrap_used = "warn"
 expect_used = "warn"
+# a release build ends at a panic (below): nothing may lead to one unseen, and unsafe code says why it is sound
+panic = "warn"
+unreachable = "warn"
+todo = "warn"
+unimplemented = "warn"
+indexing_slicing = "warn"
+string_slice = "warn"
+undocumented_unsafe_blocks = "warn"
+dbg_macro = "warn"
 # a shell's errors are messages for a person, not types for a caller
 missing_errors_doc = "allow"
 

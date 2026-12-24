@@ -72,10 +72,8 @@ fn repair(app: &str, engine: Engine) -> String {
 #[must_use]
 pub fn plain_error(error: &str) -> String {
     let between = |start: &str, end: char| {
-        error.find(start).and_then(|at| {
-            let rest = &error[at + start.len()..];
-            rest.find(end).map(|stop| &rest[..stop])
-        })
+        let (_, rest) = error.split_once(start)?;
+        rest.split_once(end).map(|(found, _)| found)
     };
     match (between("message: \"", '"'), between("HRESULT(", ')')) {
         (Some(message), Some(code)) => format!("{} ({code})", message.trim()),

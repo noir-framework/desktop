@@ -9,6 +9,8 @@
 //! - CHANGES 2026-11-29: [`ca_bundle`]: PHP's https calls failed on Windows (no CA bundle in php.net's build).
 //! - CHANGES 2026-12-01: no `putenv()` and no persistent connections (`disable_functions`, `*.allow_persistent=0`);
 //!   the build refuses them in the app's own code too (`build/scripts/shared-state-check.php`).
+//! - CHANGES 2026-12-24: `zend.exception_ignore_args=1`, `register_argc_argv=0`, `expose_php=0`,
+//!   `allow_url_include=0`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -25,6 +27,10 @@ use std::path::{Path, PathBuf};
 /// for that thread's next request. The app's settings reach `getenv()` from the shell instead (`EmbedOptions::env`).
 /// PDO's `ATTR_PERSISTENT` has no setting: the build refuses it in the app's code (`shared-state-check.php`). An app
 /// that sets `disable_functions` itself replaces this list, so it keeps these names in its own.
+///
+/// `zend.exception_ignore_args=1`, as php.ini-production has it (there is no php.ini here): an exception's trace goes to
+/// the log without the arguments of its calls, a password or a key among them. `register_argc_argv=0`, as there too:
+/// `$_SERVER['argv']` is a command line's, and PHP would make one of the address's query.
 #[must_use]
 pub fn default_settings() -> Vec<String> {
     [
@@ -34,6 +40,10 @@ pub fn default_settings() -> Vec<String> {
         "display_errors=0",
         "display_startup_errors=0",
         "log_errors=1",
+        "zend.exception_ignore_args=1",
+        "register_argc_argv=0",
+        "expose_php=0",
+        "allow_url_include=0",
         "variables_order=GPCS",
         "request_order=GP",
         "session.use_strict_mode=1",

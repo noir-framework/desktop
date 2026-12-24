@@ -4,7 +4,7 @@
 //!
 //! - **Only a service can say it is the shell.** Its requests carry [`SHELL_HEADER`] with a token made at each launch,
 //!   which PHP also gets as [`TOKEN_ENV`] (`getenv()`, never the process environment), so the app accepts its internal
-//!   routes only with a match (`hash_equals`). [`crate::Php::submit`] takes that header out of every other request (the
+//!   routes only with a match (`hash_equals`), and never with an empty token of its own, which it has on a web server. [`crate::Php::submit`] takes that header out of every other request (the
 //!   window's), under any spelling PHP would read as the same `$_SERVER` key.
 //! - **Quiet when all is well**: a service's request goes to `php.log` only when it fails (status 400 and up), as a
 //!   service may poll PHP every few seconds.

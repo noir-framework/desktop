@@ -3,7 +3,8 @@
 //! shell then sends the file.
 //!
 //! - Only a regular file inside one of the allowed roots (the writable root's `data\` and `temp\`), after resolving
-//!   `..`, links and junctions; anything else is a 404, and the reason goes to the log.
+//!   `..`, links and junctions; anything else is a 404, and the reason goes to the log. Never the app's secret
+//!   (`secret.key`), which lies in `data\` too: the path may hold what a request brought.
 //! - `Range: bytes=…` (one range) gets a `GET` a 206 with that part (PDF viewers ask for parts), one past the end a
 //!   416; several ranges, or a header that is no byte range, get the whole file.
 //! - An `ETag` (size and modification time, to the nanosecond); `If-None-Match` with it gets a `GET` or `HEAD` a 304,
@@ -23,12 +24,14 @@
 //!   its bytes read into memory (a 2 GB file took 2 GB, and more on its way to the window).
 //! - CHANGES 2026-12-22: a `Range` that is malformed, of another unit or not on a `GET` is ignored, as HTTP says (RFC
 //!   9110, 14.2); it got a 416.
+//! - CHANGES 2026-12-24: the app's secret is refused; `X-Content-Type-Options: nosniff`.
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::data::SECRET_FILE;
 use crate::embed::{FileBody, Request, Response};
 
 /// The header PHP names the file in.
@@ -41,6 +44,8 @@ pub enum Refused {
     Missing,
     /// outside every allowed root
     Outside,
+    /// the app's secret, or a copy of it set aside
+    Secret,
 }
 
 /// Sends the file `response` names, if it names one; any other response comes back as it was. `Err` carries the
@@ -70,6 +75,10 @@ fn send(file: File, response: Response, request: &Request) -> Result<Response, R
         .into_iter()
         .filter(|(name, _)| !name.eq_ignore_ascii_case(HEADER) && !name.eq_ignore_ascii_case("Content-Length"))
         .collect();
+    if !headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("X-Content-Type-Options")) {
+        // a file somebody uploaded is what PHP says it is, never the page its content looks like
+        headers.push(("X-Content-Type-Options".into(), "nosniff".into()));
+    }
     headers.push(("Accept-Ranges".into(), "bytes".into()));
     headers.push(("ETag".into(), etag.clone()));
     let file = Arc::new(file);
@@ -123,8 +132,17 @@ fn allowed(named: &Path, roots: &[PathBuf]) -> Result<PathBuf, Refused> {
         return Err(Refused::Missing);
     }
     let inside = roots.iter().filter_map(|root| root.canonicalize().ok()).any(|root| file.starts_with(root));
+    if !inside {
+        return Err(Refused::Outside);
+    }
 
-    if inside { Ok(file) } else { Err(Refused::Outside) }
+    if is_secret(&file) { Err(Refused::Secret) } else { Ok(file) }
+}
+
+/// Whether `file` is the app's secret: `secret.key`, `secret.key.new`, `secret.key.unreadable-…`, in any case (Windows'
+/// names ignore it).
+fn is_secret(file: &Path) -> bool {
+    file.file_name().is_some_and(|name| name.to_string_lossy().to_ascii_lowercase().starts_with(SECRET_FILE))
 }
 
 /// What a `Range` header asks for.
@@ -261,6 +279,24 @@ mod tests {
         assert_eq!(response.header("Content-Length"), Some("100"));
         assert_eq!(response.body, (0..100u8).collect::<Vec<_>>(), "one version: the one opened");
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_apps_secret_is_never_sent() {
+        let (dir, file) = report();
+        for name in ["secret.key", "Secret.Key", "secret.key.new", "secret.key.unreadable-1764590000"] {
+            fs::write(dir.join(name), "the key").unwrap();
+            let asked = [dir.join(name), dir.join("missing/..").join(name)];
+            assert_eq!(allowed(&asked[0], std::slice::from_ref(&dir)), Err(Refused::Secret), "{name}");
+            assert!(allowed(&asked[1], std::slice::from_ref(&dir)).is_err(), "{name}");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.join("secret.key"), dir.join("report.txt")).unwrap();
+            assert_eq!(allowed(&dir.join("report.txt"), std::slice::from_ref(&dir)), Err(Refused::Secret), "a link");
+        }
+        assert!(allowed(&file, std::slice::from_ref(&dir)).is_ok());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

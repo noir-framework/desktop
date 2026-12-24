@@ -19,6 +19,7 @@
 //!
 //! History:
 //! - CREATED 2026-12-23: an app whose user installed every build by hand.
+//! - CHANGES 2026-12-24: a download has a largest size.
 
 use std::sync::{Mutex, PoisonError};
 
@@ -190,8 +191,12 @@ fn install(_handle: &AppHandle<Wry>) -> bool {
 
 #[cfg(windows)]
 mod windows {
+    use std::cell::Cell;
+    use std::future::Future as _;
+    use std::pin::pin;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Mutex, PoisonError};
+    use std::task::Poll;
     use std::thread;
     use std::time::Duration;
 
@@ -208,6 +213,9 @@ mod windows {
     const EVERY: Duration = Duration::from_hours(4);
     /// A server that does not answer, or stops sending.
     const NETWORK_TIMEOUT: Duration = Duration::from_secs(30);
+    /// No installer of an app comes near this. The signature is checked only once all of it is in memory, so whoever has
+    /// the server, without the key, could fill the PC's memory otherwise.
+    const MOST_BYTES: usize = 512 * 1024 * 1024;
     /// The 202 reaches the page before its window goes.
     const ANSWER_FIRST: Duration = Duration::from_millis(300);
     /// Longest between PHP's end and the process's: Windows starting the installer (a virus scanner reads it first).
@@ -294,12 +302,22 @@ mod windows {
         let found = Some((update.version.clone(), update.body.clone()));
         change(handle, |status| *status = Status { state: State::Downloading, found });
         // checks the signature, and the version in it, too
-        let installer = tauri::async_runtime::block_on(update.download(|_, _| {}, || {}))
-            .map_err(|e| format!("{} was not downloaded: {e}", update.version))?;
+        let installer = download(&update).map_err(|e| format!("{} was not downloaded: {e}", update.version))?;
         note(&format!("update: {} is ready, {} bytes, its signature is right", update.version, installer.len()));
         *READY.lock().unwrap_or_else(PoisonError::into_inner) = Some((update, installer));
         change(handle, |status| status.state = State::Ready);
         Ok(())
+    }
+
+    /// The installer, its signature checked; given up past [`MOST_BYTES`].
+    fn download(update: &Update) -> Result<Vec<u8>, String> {
+        let had = Cell::new(0usize);
+        let mut download = pin!(update.download(|bytes, _| had.set(had.get().saturating_add(bytes)), || {}));
+        tauri::async_runtime::block_on(std::future::poll_fn(|context| match download.as_mut().poll(context) {
+            Poll::Ready(result) => Poll::Ready(result.map_err(|e| e.to_string())),
+            Poll::Pending if had.get() > MOST_BYTES => Poll::Ready(Err(format!("more than {MOST_BYTES} bytes"))),
+            Poll::Pending => Poll::Pending,
+        }))
     }
 
     /// Changes the state and tells the app's pages.

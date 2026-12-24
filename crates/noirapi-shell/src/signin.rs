@@ -263,7 +263,7 @@ fn serve(mut stream: TcpStream, state: &str, app: &str) -> Option<Vec<(String, S
     while !head.windows(4).any(|w| w == b"\r\n\r\n") && head.len() < 16 * 1024 && started.elapsed() < REQUEST_TIMEOUT {
         match stream.read(&mut buf) {
             Ok(0) | Err(_) => break,
-            Ok(n) => head.extend_from_slice(&buf[..n]),
+            Ok(n) => head.extend(buf.iter().take(n)),
         }
     }
     let head = String::from_utf8_lossy(&head);
@@ -288,8 +288,9 @@ fn serve(mut stream: TcpStream, state: &str, app: &str) -> Option<Vec<(String, S
         _ => ("404 Not Found", "Not found".to_string(), None),
     };
     let body = format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>{app}</title></head>\
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>{}</title></head>\
          <body style=\"font:16px system-ui,sans-serif;margin:3em\"><p>{}</p></body></html>",
+        html(app),
         html(&page)
     );
     let _ = write!(

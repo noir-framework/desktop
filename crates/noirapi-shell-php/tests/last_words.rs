@@ -7,7 +7,7 @@
 //! PHP with a 16 MB limit and serializes 40 MB; the child dies, and this process checks what it left behind. PHP starts
 //! once per process, so this file is its own test process (tests/embed.rs is another).
 
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unreachable, clippy::indexing_slicing)]
 
 use std::fs;
 use std::path::{Path, PathBuf};

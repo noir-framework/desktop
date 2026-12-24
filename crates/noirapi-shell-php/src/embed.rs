@@ -44,6 +44,7 @@
 //!   it once ([`Response::in_memory`]), as WebView2 takes an answer's bytes in memory.
 //! - CHANGES 2026-12-22: `php.log`'s lines have the date, for an app left open for days, and its size a limit within a
 //!   run ([`LOG_LIMIT`]): one warning in a loop could fill the disk.
+//! - CHANGES 2026-12-24: a request's line in `php.log` leaves out the values that sign somebody in ([`logged_uri`]).
 
 use std::ffi::CString;
 use std::fmt::Write as _;
@@ -345,13 +346,11 @@ impl Read for FileReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let left = usize::try_from(self.end - self.at).unwrap_or(usize::MAX);
         let want = buf.len().min(left);
-        if want == 0 {
-            return Ok(0);
-        }
+        let Some(buf) = buf.get_mut(..want).filter(|buf| !buf.is_empty()) else { return Ok(0) };
         #[cfg(unix)]
-        let n = std::os::unix::fs::FileExt::read_at(&*self.file, &mut buf[..want], self.at)?;
+        let n = std::os::unix::fs::FileExt::read_at(&*self.file, buf, self.at)?;
         #[cfg(windows)]
-        let n = std::os::windows::fs::FileExt::seek_read(&*self.file, &mut buf[..want], self.at)?;
+        let n = std::os::windows::fs::FileExt::seek_read(&*self.file, buf, self.at)?;
         if n == 0 {
             return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the file is shorter than when it was opened"));
         }
@@ -695,7 +694,7 @@ fn request_line(job: &Job, response: &Response, ran: Duration, waited: Duration)
         "{} {} {}{} {:.1} ms, peak {:.1} MB",
         response.status,
         job.request.method,
-        job.request.uri,
+        logged_uri(&job.request.uri),
         if job.quiet { " (service)" } else { "" },
         ran.as_secs_f64() * 1000.0,
         mb(response.peak_memory),
@@ -705,6 +704,27 @@ fn request_line(job: &Job, response: &Response, ran: Duration, waited: Duration)
     }
 
     line
+}
+
+/// `uri` for `php.log`, which users send with a question: the values of parameters that sign somebody in (an OAuth
+/// `code` and `state`, a password reset's `token`, …) are left out, their names stay.
+fn logged_uri(uri: &str) -> String {
+    const EXACT: [&str; 3] = ["code", "state", "sig"];
+    const PART: [&str; 7] = ["token", "secret", "passw", "key", "auth", "signature", "session"];
+    let Some((path, query)) = uri.split_once('?') else { return uri.to_string() };
+    let shown: Vec<String> = query
+        .split('&')
+        .map(|pair| {
+            let Some((name, _)) = pair.split_once('=') else { return pair.to_string() };
+            let lower = name.to_ascii_lowercase();
+            // a name written with % signs is not looked into: its value goes too
+            let hidden =
+                EXACT.contains(&lower.as_str()) || lower.contains('%') || PART.iter().any(|p| lower.contains(p));
+            if hidden { format!("{name}=***") } else { pair.to_string() }
+        })
+        .collect();
+
+    format!("{path}?{}", shown.join("&"))
 }
 
 #[allow(clippy::cast_precision_loss)] // megabytes for a log line
@@ -735,7 +755,7 @@ fn run(api: &ffi::Api, site: &Site, request: &Request) -> Response {
     match sink.finish() {
         Ok((body, file)) => Response { body, file, ..response },
         Err(e) => {
-            log(&format!("{} {}: the answer could not be kept: {e}", request.method, request.uri));
+            log(&format!("{} {}: the answer could not be kept: {e}", request.method, logged_uri(&request.uri)));
             Response::text(500, "The answer could not be kept: see logs\\php.log")
         }
     }
@@ -1297,6 +1317,20 @@ mod tests {
         assert_eq!(server_key("content-length"), None);
         assert_eq!(server_key("Proxy"), None, "httpoxy");
         assert_eq!(server_key("bad name"), None);
+    }
+
+    #[test]
+    fn the_log_keeps_no_value_that_signs_somebody_in() {
+        assert_eq!(logged_uri("/statements?page=2&q=a"), "/statements?page=2&q=a");
+        assert_eq!(
+            logged_uri("/sign-in/done?code=c1&state=s1&redirect_uri=x"),
+            "/sign-in/done?code=***&state=***&redirect_uri=x"
+        );
+        assert_eq!(
+            logged_uri("/r?reset_Token=t&flag&api%5Fkey=k&PASSWORD=p"),
+            "/r?reset_Token=***&flag&api%5Fkey=***&PASSWORD=***"
+        );
+        assert_eq!(logged_uri("/"), "/");
     }
 
     #[test]

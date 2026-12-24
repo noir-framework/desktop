@@ -14,7 +14,8 @@
  *                                                     history fallback, as nginx's try_files does on a server)
  * 3. Everything else goes to index.php, the app. The shell logs every request (logs\php.log).
  *
- * History: CHANGES 2026-11-28: the php -S gate (NOIRAPI_DESKTOP_TOKEN, cookie noirapi_desktop) and the
+ * History: CHANGES 2026-12-24: X-Content-Type-Options on the static files: a file is only ever what its type says.
+ * CHANGES 2026-11-28: the php -S gate (NOIRAPI_DESKTOP_TOKEN, cookie noirapi_desktop) and the
  * php -S log line are gone with php -S.
  */
 
@@ -60,6 +61,7 @@ function serve(string $file): bool
 
     $modified = (int) filemtime($file) ?: built();
     header('Content-Type: ' . $type);
+    header('X-Content-Type-Options: nosniff');
     header('Last-Modified: ' . gmdate('D, d M Y H:i:s', $modified) . ' GMT');
     header('Cache-Control: ' . (isset($_GET['v']) ? 'public, max-age=31536000, immutable' : 'public, max-age=604800'));
     $since = strtotime((string) ($_SERVER['HTTP_IF_MODIFIED_SINCE'] ?? ''));
