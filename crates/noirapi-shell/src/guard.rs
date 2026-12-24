@@ -150,6 +150,20 @@ pub fn drop_env() -> Vec<String> {
     names.iter().map(|name| name.to_string_lossy().into_owned()).collect()
 }
 
+/// Windows may send a report of a crash to Microsoft, or keep its dump on the disk. What this process has in memory, the
+/// app's secret and its users' data, stays out of it; the stacks, which show where it happened, are still there. A debug
+/// build keeps everything for its developer.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub fn no_memory_in_crash_reports() {
+    use windows_sys::Win32::System::ErrorReporting::{WER_FAULT_REPORTING_FLAG_NOHEAP, WerSetFlags};
+
+    if !cfg!(debug_assertions) {
+        // SAFETY: a flag of this process, no pointers. A failure leaves Windows' default, no reason not to start
+        let _ = unsafe { WerSetFlags(WER_FAULT_REPORTING_FLAG_NOHEAP) };
+    }
+}
+
 /// A value found under [`POLICY_KEY`].
 #[derive(Debug, Clone)]
 pub struct Policy {

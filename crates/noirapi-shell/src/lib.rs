@@ -479,6 +479,8 @@ pub fn run(config: ShellConfig, mut context: tauri::Context<Wry>) {
     let _ = LAUNCHED.set(Instant::now());
     // first: WebView2 reads them when it starts, and the version check below already loads it
     let _ = DROPPED.set(guard::drop_env());
+    #[cfg(windows)]
+    guard::no_memory_in_crash_reports();
     let name = context.package_info().name.clone();
     // WebView2's policies in the registry pass it switches the process cannot take away (guard)
     #[cfg(windows)]

@@ -44,7 +44,8 @@
 //!   it once ([`Response::in_memory`]), as WebView2 takes an answer's bytes in memory.
 //! - CHANGES 2026-12-22: `php.log`'s lines have the date, for an app left open for days, and its size a limit within a
 //!   run ([`LOG_LIMIT`]): one warning in a loop could fill the disk.
-//! - CHANGES 2026-12-24: a request's line in `php.log` leaves out the values that sign somebody in ([`logged_uri`]).
+//! - CHANGES 2026-12-24: a request's line in `php.log` leaves out what somebody searched for and what signs them in
+//!   ([`logged_uri`]).
 
 use std::ffi::CString;
 use std::fmt::Write as _;
@@ -706,21 +707,39 @@ fn request_line(job: &Job, response: &Response, ran: Duration, waited: Duration)
     line
 }
 
-/// `uri` for `php.log`, which users send with a question: the values of parameters that sign somebody in (an OAuth
-/// `code` and `state`, a password reset's `token`, …) are left out, their names stay.
+/// `uri` for `php.log`, which users send with a question: of the parameters the names, and the values only of short
+/// numbers (a page, an id). Any other may be what somebody searched for, a client's name or number, or sign them in (an
+/// OAuth `code`, a password reset's `token`), and a code sent by mail is a short number too. A long part of the path (the
+/// token of a sign-in link) is cut to its first characters.
 fn logged_uri(uri: &str) -> String {
-    const EXACT: [&str; 3] = ["code", "state", "sig"];
-    const PART: [&str; 7] = ["token", "secret", "passw", "key", "auth", "signature", "session"];
-    let Some((path, query)) = uri.split_once('?') else { return uri.to_string() };
+    const EXACT: [&str; 4] = ["code", "state", "sig", "pin"];
+    const PART: [&str; 8] = ["token", "secret", "passw", "key", "auth", "signature", "session", "otp"];
+    let (path, query) = uri.split_once('?').map_or((uri, None), |(path, query)| (path, Some(query)));
+    let path: Vec<String> = path
+        .split('/')
+        .map(|part| {
+            // a file's name has a dot (an asset with its hash)
+            if part.len() >= 20 && !part.contains('.') && part.bytes().any(|b| b.is_ascii_digit()) {
+                part.chars().take(4).chain("***".chars()).collect()
+            } else {
+                part.to_string()
+            }
+        })
+        .collect();
+    let path = path.join("/");
+    let Some(query) = query else { return path };
     let shown: Vec<String> = query
         .split('&')
         .map(|pair| {
-            let Some((name, _)) = pair.split_once('=') else { return pair.to_string() };
+            let Some((name, value)) = pair.split_once('=') else {
+                // no name, so perhaps all of it a value
+                return if pair.len() < 20 { pair.to_string() } else { "***".to_string() };
+            };
             let lower = name.to_ascii_lowercase();
+            let number = value.len() <= 6 && value.bytes().all(|b| b.is_ascii_digit());
+            let signs_in = EXACT.contains(&lower.as_str()) || PART.iter().any(|p| lower.contains(p));
             // a name written with % signs is not looked into: its value goes too
-            let hidden =
-                EXACT.contains(&lower.as_str()) || lower.contains('%') || PART.iter().any(|p| lower.contains(p));
-            if hidden { format!("{name}=***") } else { pair.to_string() }
+            if number && !signs_in && !lower.contains('%') { pair.to_string() } else { format!("{name}=***") }
         })
         .collect();
 
@@ -1321,10 +1340,14 @@ mod tests {
 
     #[test]
     fn the_log_keeps_no_value_that_signs_somebody_in() {
-        assert_eq!(logged_uri("/statements?page=2&q=a"), "/statements?page=2&q=a");
+        assert_eq!(logged_uri("/statements/17?page=2&q=Example%20Ltd"), "/statements/17?page=2&q=***");
+        assert_eq!(logged_uri("/clients?vat=123456789&sort="), "/clients?vat=***&sort=");
+        assert_eq!(logged_uri("/login/9f8e7d6c5b4a39281706f5e4"), "/login/9f8e***");
+        assert_eq!(logged_uri("/assets/index-0123456789abcdef.js"), "/assets/index-0123456789abcdef.js");
+        assert_eq!(logged_uri("/x?code=123456&otp=123456"), "/x?code=***&otp=***");
         assert_eq!(
             logged_uri("/sign-in/done?code=c1&state=s1&redirect_uri=x"),
-            "/sign-in/done?code=***&state=***&redirect_uri=x"
+            "/sign-in/done?code=***&state=***&redirect_uri=***"
         );
         assert_eq!(
             logged_uri("/r?reset_Token=t&flag&api%5Fkey=k&PASSWORD=p"),
