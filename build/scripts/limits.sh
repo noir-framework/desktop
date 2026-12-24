@@ -12,7 +12,10 @@
 # A run that needs more than these limits needs the user's explicit permission first, not a higher number here.
 DOCKER_DISK=${DOCKER_DISK:-$(findmnt -n -o SOURCE / 2> /dev/null)}
 LIMITS_PROJECT=${LIMITS_PROJECT:-noirapi-desktop}
-LIMITS=(--cpus=4 --cpuset-cpus=0-3 --memory=4g --memory-swap=4g -e CARGO_BUILD_JOBS=4)
+LIMITS=(--cpus=4 --cpuset-cpus=0-3 --memory=4g --memory-swap=4g --pids-limit=4096 -e CARGO_BUILD_JOBS=4)
+# These containers run other people's code (crates' build scripts, npm, Composer): root in there keeps only what the
+# scripts use, writing into the mounted folders and handing the files back to their owner.
+LIMITS+=(--security-opt no-new-privileges --cap-drop=ALL --cap-add=CHOWN --cap-add=DAC_OVERRIDE --cap-add=FOWNER)
 if [ -b "$DOCKER_DISK" ]; then
     LIMITS+=(--device-read-bps "$DOCKER_DISK:100mb" --device-write-bps "$DOCKER_DISK:100mb")
 fi

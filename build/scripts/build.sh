@@ -63,10 +63,12 @@ fi
 COPYRIGHT=${COPYRIGHT:-"Copyright © $(date +%Y) $PUBLISHER"}
 TAURI_IMAGE=noirapi-desktop-tauri:2.13.1-embed
 PHP_IMAGE=noirapi-desktop-php-win:8.5.14-ts
-STAGE_IMAGE=noirapi-desktop-stage:8.5
+STAGE_IMAGE=noirapi-desktop-stage:8.5-20261224
 TARGET=x86_64-pc-windows-msvc
 HOST_IDS=(-e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)")
 
+# shellcheck source=stage-mounts.sh
+source "$(dirname "${BASH_SOURCE[0]}")/stage-mounts.sh"
 # shellcheck source=clean-tree.sh
 source "$(dirname "${BASH_SOURCE[0]}")/clean-tree.sh"
 [ -n "${STAGE_ONLY:-}" ] || clean_tree "$SHELL_REPO"
@@ -107,13 +109,13 @@ if [ -z "${SKIP_STAGE:-}" ]; then
     cp "$SHELL_REPO/build/ca/cacert.pem" "$DESKTOP/build/php-win/cacert.pem"
 
     # staging runs the app's PHP, Composer and PRE_STAGE (npm), so it runs in a capped container too: as the host user,
-    # with the repos at their host paths (the parent read-only, for path repositories; the app and its desktop dir
-    # writable: PRE_STAGE builds into the app, staging into <desktop>/build)
+    # with the repos at their host paths. It is other people's code with the network at hand, so it gets no more than
+    # it needs (stage-mounts.sh)
     APP_DIR=$(cd "$DESKTOP/${APP_ROOT:?desktop.conf: APP_ROOT}" && pwd)
-    PARENT_DIR=$(dirname "$SHELL_REPO")
+    stage_mounts "$SHELL_REPO" "$APP_DIR" "$DESKTOP"
     capped_run stage --user "$(id -u):$(id -g)" -e HOME=/tmp/stage-home \
         -e PHP_BIN=php -e COMPOSER_BIN=/usr/local/bin/composer \
-        -v "$PARENT_DIR:$PARENT_DIR:ro" -v "$APP_DIR:$APP_DIR" -v "$DESKTOP:$DESKTOP" -w "$SHELL_REPO" \
+        "${STAGE_MOUNTS[@]}" -w "$SHELL_REPO" \
         "$STAGE_IMAGE" "$SHELL_REPO/build/scripts/stage-app.sh" "$DESKTOP"
 fi
 
@@ -167,6 +169,10 @@ case "$DESKTOP" in
         ;;
 esac
 
+# the two repos and nothing beside them: every crate's build script runs in there, with the network
+SOURCES=(-v "$SHELL_REPO:/src/$SHELL_REL:ro")
+case "$DESKTOP" in "$SHELL_REPO"/*) ;; *) SOURCES+=(-v "$DESKTOP:/src/$APP_REL:ro") ;; esac
+
 # APP_BUILD_*: values the app's crate reads at compile time (option_env!), handed into the container by name
 APP_BUILD_ENV=()
 while IFS='=' read -r name _; do
@@ -182,7 +188,7 @@ capped_run build-windows "${HOST_IDS[@]}" \
     -e TARGET="$TARGET" -e SHELL_REL="$SHELL_REL" -e APP_REL="$APP_REL" -e LOCK_REL="$LOCK_REL" -e BIN_NAME="$BIN_NAME" \
     -e COPY="${COPY[*]}" -e UNSEALED="${UNSEALED:-}" \
     -e PUBLISHER="$PUBLISHER" -e COPYRIGHT="$COPYRIGHT" -e USER_TAURI_CONFIG="${TAURI_CONFIG:-}" "${APP_BUILD_ENV[@]}" \
-    -v "$PARENT:/src:ro" \
+    "${SOURCES[@]}" \
     -v "$DESKTOP/dist:/out" \
     -v noirapi-desktop-cargo-registry:/usr/local/cargo/registry \
     -v noirapi-desktop-xwin-cache:/xwin-cache \
@@ -239,6 +245,10 @@ capped_run build-windows "${HOST_IDS[@]}" \
 
 # keep the resolved dependency versions with the source
 if ! cmp -s "$DESKTOP/dist/Cargo.lock" "$PARENT/$LOCK_REL"; then
+    # said aloud: a version that came in here was looked at by nobody yet
+    locked() { awk '/^name = /{ name = $3 } /^version = /{ print name, $3 }' "$1" | tr -d '"' | LC_ALL=C sort; }
+    echo "== $LOCK_REL changed: look at it before you commit it (< before, > this build)"
+    diff <(locked "$PARENT/$LOCK_REL") <(locked "$DESKTOP/dist/Cargo.lock") | grep '^[<>]' || true
     cp "$DESKTOP/dist/Cargo.lock" "$PARENT/$LOCK_REL"
 fi
 rm -f "$DESKTOP/dist/Cargo.lock"

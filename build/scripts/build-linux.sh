@@ -108,6 +108,9 @@ COPY=("$SHELL_REL/Cargo.toml" "$SHELL_REL/Cargo.lock" "$SHELL_REL/rustfmt.toml" 
 for member in "$SHELL_REPO"/examples/*/src-tauri; do
     COPY+=("${member#"$PARENT"/}")
 done
+# the two repos and nothing beside them, as build.sh
+SOURCES=(-v "$SHELL_REPO:/src/$SHELL_REL:ro")
+case "$DESKTOP" in "$SHELL_REPO"/*) ;; *) SOURCES+=(-v "$DESKTOP:/src/$APP_REL:ro") ;; esac
 APP_BUILD_ENV=()
 while IFS='=' read -r name _; do
     case "$name" in APP_BUILD_*) APP_BUILD_ENV+=(-e "$name") ;; esac
@@ -131,7 +134,7 @@ capped_run build-linux "${HOST_IDS[@]}" \
     -e LINUX_CONFIG="$LINUX_CONFIG" -e USER_TAURI_CONFIG="${TAURI_CONFIG:-}" -e UNSEALED="${UNSEALED:-}" \
     -e DEB_PACKAGE="${DEB_PACKAGE:-}" \
     "${APP_BUILD_ENV[@]}" \
-    -v "$PARENT:/src:ro" \
+    "${SOURCES[@]}" \
     -v "$DESKTOP/dist:/out" \
     -v noirapi-desktop-cargo-registry:/usr/local/cargo/registry \
     -v noirapi-desktop-target-linux:/target \
