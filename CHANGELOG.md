@@ -1,5 +1,38 @@
 # Changelog
 
+## Unreleased
+
+A security review of the whole repository. No way in from outside was found; these close what one mistake elsewhere (a
+script injected into a page, a bad release of a package) could have used.
+
+- **No page can use Tauri's IPC.** On Windows the app's own pages count as local to Tauri, so `core:default`, meant for the
+  loading page, was theirs too. `build.sh` now allows nothing. An app deletes `src-tauri/capabilities/`; one that
+  really needs IPC lists its capabilities in `tauri.conf.json` (`app.security.capabilities`).
+- **Builds see only the two repos.** The containers in which npm, Composer and crates' build scripts run had the folder
+  with every project mounted, read-only, and the network. Now they get the shell's repo and the app's, with the app's
+  `.git` read-only and its `app/config/*.neon` empty; Composer path repositories are added by name. They also run with few
+  privileges.
+- **What is fetched is pinned by its content**: GitHub actions, Docker images, and commitlint with all it brings, which the
+  commit hook no longer downloads anew. A build says which versions it added to the app's `Cargo.lock`.
+- **PHP always gets a service token** (`NOIRAPI_SHELL_TOKEN`), with or without services: code that compared a missing
+  token with a missing header found them equal. On a web server there is none, so an app also refuses an empty one.
+- **A header with letters other than ASCII is sent with `_` in their place**, and `php.log` says so. It was dropped
+  without a word: an `attachment` with such a file name opened as a page of the app.
+- **An update stops at 512 MB**: its signature is checked once all of it is in memory.
+- **Links**: Windows opens them for the browser or mail program (`ShellExecuteEx`), not Explorer, whose command line an
+  address could write switches and paths into; quotes and spaces go percent-encoded; a `data:` link opens no window; a path with a tab or line break is no path of the app
+  (`X-Noirapi-Notify`'s `open`, `X-Noirapi-Sign-In-Return`); `remote_pages` takes `http` only for this PC.
+- **`X-Noirapi-File` never sends the app's secret** (`data\secret.key`), whatever path PHP was talked into.
+- **`php.log` leaves out values that sign somebody in** (`code`, `state`, `…token…`, `…key…`, …): it goes along with
+  questions to support.
+- PHP starts with `zend.exception_ignore_args=1`, as php.ini-production does: exceptions in the logs no longer carry the
+  arguments of the calls (`.setting("zend.exception_ignore_args=0")` brings them back), `register_argc_argv=0`,
+  `expose_php=0`, `allow_url_include=0`. Static files and `X-Noirapi-File` are sent with `X-Content-Type-Options: nosniff`.
+- The installer keeps WebView2's setup in a folder of its own while it runs it, not under a known name in `%TEMP%`.
+- A release build ignores `OPENSSL_CONF`, `SSLKEYLOGFILE` and the like in its environment.
+- Outside Windows the app's data folder is readable by its user only.
+- The gate refuses code that can panic unseen (a release build ends at a panic) and builds `sapi.c` with strict warnings.
+
 ## 0.5.0 (2026-12-23)
 
 - **An app can update itself:** `.updates(endpoint, public_key)`. The shell looks for a newer version after the start and

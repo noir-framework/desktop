@@ -23,8 +23,8 @@ them opens the first page.
 
 `commitlint.config.js` holds the rules, the same as the apps built on this shell. They are checked:
 
-- before each commit, by `.githooks/commit-msg`, once a clone has run `git config core.hooksPath .githooks` (it uses
-  `npx`, so Node.js);
+- before each commit, by `.githooks/commit-msg`, once a clone has run `git config core.hooksPath .githooks` (it needs
+  Node.js; commitlint and what it brings come from `package-lock.json`, by hash, and run no install scripts);
 - on every pull request and push to `master`, by `.github/workflows/commits.yml`, for every commit since the rule
   began.
 
@@ -47,3 +47,27 @@ within these limits:
 `uptime`, or a build that does not fit in 4 GB) needs the user's explicit permission first, with how much and why,
 not a higher number in `limits.sh`. Stop what a run started (containers, servers) when it ends. GitHub's runners are
 not shared, so the CI workflows run without these caps.
+
+## Pins
+
+What the builds, the hook and CI fetch is pinned by its content, not by a name that can be moved to other code:
+
+- GitHub actions by commit, with the version as a comment; Docker images by `@sha256`; crates by `Cargo.lock`; commitlint
+  by `package-lock.json`; PHP, its devel pack and the CA bundle by their SHA-256. `build/scripts/pins-test.sh` (in the
+  gate) refuses an action or an image without one.
+- A pin does not move by itself, so look for newer versions regularly, security fixes above all:
+
+  ```bash
+  gh api repos/actions/checkout/commits/v7 --jq .sha           # an action's commit
+  docker pull -q php:8.5-cli-bookworm && docker image inspect --format '{{index .RepoDigests 0}}' php:8.5-cli-bookworm
+  ```
+
+  A new base for `stage.Dockerfile` also gets a new date in `STAGE_IMAGE` (`build.sh`).
+- A build that changes an app's `Cargo.lock` prints which versions came in. Look at them before you commit it.
+
+## Other people's code in the builds
+
+Crates' build scripts, npm and Composer packages run during a build, with the network. They run in containers that see
+the shell's repo, the app's and nothing beside them, with few privileges (`limits.sh`, `stage-mounts.sh`). A new script
+mounts what it needs, never the folder that holds the projects, and never a key together with the network
+(`build.sh` signs in a container of its own).

@@ -70,6 +70,9 @@ HTTP on 127.0.0.1 behind a per-launch token cookie, as WebKitGTK cannot carry a 
 `getenv()`, which the SAPI answers from the shell's map; secrets never enter the process environment. Shell services
 call PHP with `X-Noirapi-Shell: <launch token>`, a header stripped from every window request.
 
+**Tauri's IPC** is closed to every page: `tauri-config.php` names one capability that allows nothing. On Windows the app's
+own pages count as local to Tauri, so a file in `src-tauri/capabilities/` would open it to them.
+
 **The build** (`build.sh`): `stage-app.sh` packs the app into an unsigned `app.phar`; `php-pick.sh` takes PHP and the
 extensions (`desktop.conf`, plus `extensions.sh` for every app) from the official build; the SHA-256 of all of them goes
 into `build/integrity`, which the app's crate compiles in (`.sealed(include_str!(…))`). So any file added to the install
@@ -89,6 +92,10 @@ must be in that list, or the launch is refused. `UNSEALED=1` builds an exe that 
   (`docs/php-threads.md`). All threads share one process: `putenv()` and persistent connections are refused both at
   build time (`shared-state-check.php`) and at run time (`settings.rs`).
 - Release builds are `panic = "abort"`: a panic anywhere ends the app.
+- Nothing may lead to a panic unseen: clippy refuses `panic!`, `unreachable!`, indexing and slicing outside tests; use
+  `get`, `split_once`, iterators.
+- Actions and Docker images are pinned by SHA (`pins-test.sh`; CONTRIBUTING.md, "Pins"). Build containers run other
+  people's code: mount only what they need (`stage-mounts.sh`), never the parent folder.
 - `unsafe` is denied except in `embed::ffi`, `noirapi-php` and the system calls that need it (`#[allow(unsafe_code)]`
   on that item), each with a `SAFETY` comment. Clippy pedantic with `-D warnings`; no `unwrap()`/`expect()` outside
   tests.

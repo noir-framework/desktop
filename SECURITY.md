@@ -1,0 +1,21 @@
+# Security
+
+## Reporting a problem
+
+Please do not open a public issue. Use **Security > Report a vulnerability** on this repository's GitHub page. Say what
+an attacker needs, what they get, and how to see it. Only the newest version gets fixes.
+
+## What the shell protects, and from whom
+
+- **A page in the window** (a script injected into the app, a link somebody wrote): it reaches the app's PHP as any web
+  page would, and nothing of the PC. No page has Tauri's IPC; links open only web and mail addresses, in the browser;
+  files are sent only from the app's `data\` and `temp\`, never its secret.
+- **The network**: updates come over HTTPS and are installed only with a signature for that very version, made with a key
+  that is not in the build; PHP checks servers against a CA bundle; no port is open on Windows.
+- **Other programs on the PC**, as far as they have fewer rights than the user: on Linux the app's local port needs the
+  token of that start; a release build keeps debuggers out of its window.
+- **Changed files**: the exe checks PHP, the extensions and the app's code against its own list before it loads any.
+
+Not covered: a program that already runs as the same user can do what the user can, replace the exe included, or
+the compiled PHP code OPcache keeps in the app's `temp\opcache`; an unsigned exe (code signing is the app's); what the
+app's own PHP code allows.
