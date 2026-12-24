@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 (2026-12-25)
 
 Smaller archives, the app's PHP encrypted on request, and a security review.
 
