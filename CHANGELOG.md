@@ -23,8 +23,13 @@ script injected into a page, a bad release of a package) could have used.
   address could write switches and paths into; quotes and spaces go percent-encoded; a `data:` link opens no window; a path with a tab or line break is no path of the app
   (`X-Noirapi-Notify`'s `open`, `X-Noirapi-Sign-In-Return`); `remote_pages` takes `http` only for this PC.
 - **`X-Noirapi-File` never sends the app's secret** (`data\secret.key`), whatever path PHP was talked into.
-- **`php.log` leaves out values that sign somebody in** (`code`, `state`, `…token…`, `…key…`, …): it goes along with
-  questions to support.
+- **`php.log` shows of an address the names of its parameters, and the values only of short numbers** (a page, an id):
+  the log goes along with questions to support, and held what people searched for and what signs them in. The long part
+  of a sign-in link is cut too.
+- **`app.phar` takes nothing of the PC it is built on along.** Compiled templates named the build's folder, with the
+  user's name in it; `app/config/*.neon.example` is left out as the other configs are. A build is refused when a staged
+  file names those folders or holds a private key or an API token (`build/scripts/staged-leaks.sh`).
+- **Windows' crash reports go without the app's memory**, which holds its secret and its users' data.
 - PHP starts with `zend.exception_ignore_args=1`, as php.ini-production does: exceptions in the logs no longer carry the
   arguments of the calls (`.setting("zend.exception_ignore_args=0")` brings them back), `register_argc_argv=0`,
   `expose_php=0`, `allow_url_include=0`. Static files and `X-Noirapi-File` are sent with `X-Content-Type-Options: nosniff`.

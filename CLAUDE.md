@@ -73,7 +73,8 @@ call PHP with `X-Noirapi-Shell: <launch token>`, a header stripped from every wi
 **Tauri's IPC** is closed to every page: `tauri-config.php` names one capability that allows nothing. On Windows the app's
 own pages count as local to Tauri, so a file in `src-tauri/capabilities/` would open it to them.
 
-**The build** (`build.sh`): `stage-app.sh` packs the app into an unsigned `app.phar`; `php-pick.sh` takes PHP and the
+**The build** (`build.sh`): `stage-app.sh` packs the app into an unsigned `app.phar`, readable by everyone who has the
+installer (`staged-leaks.sh` refuses keys and this PC's paths); `php-pick.sh` takes PHP and the
 extensions (`desktop.conf`, plus `extensions.sh` for every app) from the official build; the SHA-256 of all of them goes
 into `build/integrity`, which the app's crate compiles in (`.sealed(include_str!(…))`). So any file added to the install
 must be in that list, or the launch is refused. `UNSEALED=1` builds an exe that skips the check.

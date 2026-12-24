@@ -16,6 +16,10 @@ an attacker needs, what they get, and how to see it. Only the newest version get
   token of that start; a release build keeps debuggers out of its window.
 - **Changed files**: the exe checks PHP, the extensions and the app's code against its own list before it loads any.
 
+The installer is no safe place: `app.phar` is a plain archive, and anybody who has the installer can read the app's PHP
+code and its desktop config. The build refuses keys and the build PC's paths in it (`build/scripts/staged-leaks.sh`), but
+only the app can leave out code that is the server's business (`STAGE_PATHS`, `POST_STAGE`).
+
 Not covered: a program that already runs as the same user can do what the user can, replace the exe included, or
 the compiled PHP code OPcache keeps in the app's `temp\opcache`; an unsigned exe (code signing is the app's); what the
 app's own PHP code allows.

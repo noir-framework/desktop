@@ -12,7 +12,8 @@
 #              --classmap-authoritative); htdocs/router.php (build/templates/router.php); the desktop config;
 #              prebuilt/ (noirapi prebuild) when the app is on noirapi/framework
 #   app.phar   all of it (build-phar.php; no phar signature: the shell checks the file's SHA-256 at launch), once
-#              shared-state-check.php has found no putenv() and no persistent connection in the app's own code
+#              shared-state-check.php has found no putenv() and no persistent connection in the app's own code, and
+#              staged-leaks.sh no path of this PC, key or server config
 #   build-id   compiled into the shell: temp\ is emptied when it changes
 #
 # noirapi/framework normally comes from Packagist. While the framework is changed alongside the app it may come from a
@@ -46,8 +47,8 @@ paths=()
 for p in $STAGE_PATHS; do
     paths+=("$ROOT/$p")
 done
-# no dev/test configs: the desktop one is written below
-rsync -a --exclude '/app/config/*.neon' "${paths[@]}" "$OUT/"
+# no dev/test configs and no server's (*.neon.example): the desktop one is written below
+rsync -a --exclude '/app/config/*.neon' --exclude '/app/config/*.neon.*' "${paths[@]}" "$OUT/"
 
 if [ -f "$OUT/composer.json" ]; then
     # relative path repositories ("../noirapi") point at the dev checkout: make them absolute in the staged
@@ -135,11 +136,19 @@ if [ -f "$CONSOLE" ]; then
     trap 'rm -rf "$SCRATCH"' EXIT
     # the framework's own caches of this run (config cache, logs) go to the scratch dir, not into the archive
     NOIRAPI_ROOT="$OUT" NOIRAPI_DATA="$SCRATCH" "$PHP_BIN" "$CONSOLE" prebuild "$CONFIG_NAME"
+
+    # Latte writes the full path of each template into what it compiles, in a comment: from the app's root on is enough
+    if [ -d "$OUT/prebuilt/latte" ]; then
+        find "$OUT/prebuilt/latte" -name '*.php' -exec sed -i "s#^/\*\* source: $OUT/#/** source: #" {} +
+    fi
 fi
 
 echo "== shared state"
 # the app runs on several PHP threads of one process: no putenv(), no persistent connections in its own code
 "$PHP_BIN" "$SHELL_REPO/build/scripts/shared-state-check.php" "$OUT"
+
+echo "== nothing of this PC"
+bash "$SHELL_REPO/build/scripts/staged-leaks.sh" "$OUT" "$ROOT" "$DESKTOP" "$SHELL_REPO"
 
 echo "== app.phar"
 "$PHP_BIN" -d phar.readonly=0 -d phar.require_hash=0 "$SHELL_REPO/build/scripts/build-phar.php" "$OUT" "$DESKTOP/build/app.phar"

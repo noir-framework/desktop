@@ -11,7 +11,8 @@
 # | composer audit      | cargo deny check (advisories, licences, bans, sources: deny.toml)          |
 # | unused dependencies | cargo machete                                                              |
 # | build scripts       | tauri-config-test.php (whose installer settings win), app-name-test.sh,    |
-# |                     | clean-tree-test.sh, stage-mounts-test.sh (what staging sees of this PC)    |
+# |                     | clean-tree-test.sh, stage-mounts-test.sh (what staging sees of this PC),   |
+# |                     | staged-leaks-test.sh (what an app.phar may not take along)                 |
 # | supply chain        | pins-test.sh: actions and images pinned by their content                   |
 #
 # The source is copied into the container, so nothing is written to the repo. The example app needs what its build
@@ -62,6 +63,7 @@ capped_run gate \
         step bash build/scripts/app-name-test.sh
         step bash build/scripts/clean-tree-test.sh
         step bash build/scripts/stage-mounts-test.sh
+        step bash build/scripts/staged-leaks-test.sh
         step bash build/scripts/pins-test.sh
         step cargo deny --locked check
         step cargo machete
