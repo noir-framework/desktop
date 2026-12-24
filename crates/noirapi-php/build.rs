@@ -6,6 +6,9 @@
 //! - **Linux** (tests): Debian's NTS `libphp` and the headers from `php-config` (`PHP_CONFIG`, default `php-config`).
 //!
 //! Both are in the build image (`build/docker/tauri.Dockerfile`).
+//!
+//! `NOIRAPI_SOURCE_KEY` (64 hex digits, `build/source-key` of the app being built) is compiled in as the key of its
+//! encrypted PHP (`sapi.c`, `nsp_compile_file`); unset or empty, the library reads plain PHP only.
 
 // a build script stops the build by a panic: cargo shows its message
 #![allow(clippy::panic)]
@@ -18,9 +21,10 @@ fn main() {
     println!("cargo:rerun-if-changed=csrc/sapi.c");
     println!("cargo:rerun-if-env-changed=PHP_DEVEL_DIR");
     println!("cargo:rerun-if-env-changed=PHP_CONFIG");
+    println!("cargo:rerun-if-env-changed=NOIRAPI_SOURCE_KEY");
 
     let mut build = cc::Build::new();
-    build.file("csrc/sapi.c").warnings(false);
+    build.file("csrc/sapi.c").include(source_key()).warnings(false);
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         windows(&mut build);
@@ -29,6 +33,26 @@ fn main() {
     }
 
     build.compile("noirapi_sapi");
+}
+
+/// Writes `source_key.h` (`NSP_HAS_KEY`, `nsp_key`) and returns its folder. The message never shows the key.
+fn source_key() -> PathBuf {
+    let hex = env::var("NOIRAPI_SOURCE_KEY").unwrap_or_default();
+    let hex = hex.trim();
+    assert!(
+        hex.is_empty() || (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())),
+        "NOIRAPI_SOURCE_KEY is not a key: 64 hex digits are needed (build/scripts/encrypt-source.php makes one)"
+    );
+    let bytes: Vec<String> =
+        hex.as_bytes().chunks(2).map(|pair| format!("0x{}", String::from_utf8_lossy(pair))).collect();
+    let (has, key) = if bytes.is_empty() { (0, "0".to_string()) } else { (1, bytes.join(", ")) };
+
+    let dir = PathBuf::from(env::var_os("OUT_DIR").unwrap_or_default());
+    let header = format!("#define NSP_HAS_KEY {has}\nstatic const unsigned char nsp_key[32] = {{{key}}};\n");
+    if let Err(e) = std::fs::write(dir.join("source_key.h"), header) {
+        panic!("writing source_key.h: {e}");
+    }
+    dir
 }
 
 fn windows(build: &mut cc::Build) {

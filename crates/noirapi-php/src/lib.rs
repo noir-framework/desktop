@@ -16,6 +16,7 @@
 //! - CHANGES 2026-11-28: installed next to the exe, not in `php\`: it is the shell's native library, not PHP's.
 //! - CHANGES 2026-12-01: ABI 2, `stderr_to`: PHP's last words before it ends the process itself reach `php.log`.
 //! - CHANGES 2026-12-01: ABI 3, the body goes to the shell as PHP writes it (`nsp_request.write`), not in a buffer.
+//! - CHANGES 2026-12-24: ABI 4, `has_source_key`: the library of an app whose own PHP is encrypted holds its key.
 
 // the whole crate is the C boundary: a table of the SAPI's functions
 #![allow(unsafe_code)]
@@ -23,7 +24,7 @@
 use std::ffi::{c_char, c_int, c_void};
 
 /// The version of [`Api`]: raised on every change to the table or to the structs its calls take.
-pub const ABI: u32 = 3;
+pub const ABI: u32 = 4;
 
 /// PHP's log messages: a buffer and its length, valid for the call.
 pub type LogFn = extern "C" fn(*const c_char, usize);
@@ -43,6 +44,8 @@ pub struct Api {
     pub shutdown: unsafe extern "C" fn(),
     /// stderr into this file (UTF-16 on Windows): what PHP says as it ends the process itself (ABI 2)
     pub stderr_to: unsafe extern "C" fn(*const c_void) -> c_int,
+    /// 1 when the library was built with the key of the app's encrypted PHP (ABI 4)
+    pub has_source_key: unsafe extern "C" fn() -> c_int,
 }
 
 unsafe extern "C" {
@@ -61,6 +64,7 @@ unsafe extern "C" {
     fn nsp_response_free(response: *mut c_void);
     fn nsp_shutdown();
     fn nsp_stderr_to(path: *const c_void) -> c_int;
+    fn nsp_has_source_key() -> c_int;
 }
 
 static API: Api = Api {
@@ -73,6 +77,7 @@ static API: Api = Api {
     response_free: nsp_response_free,
     shutdown: nsp_shutdown,
     stderr_to: nsp_stderr_to,
+    has_source_key: nsp_has_source_key,
 };
 
 /// The table of the SAPI's calls; it lives as long as the DLL (the shell never unloads it).

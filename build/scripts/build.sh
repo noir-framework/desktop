@@ -4,6 +4,8 @@
 #   build/scripts/build.sh <app desktop dir> [--rebuild]     e.g. ../myapp/desktop, examples/hello
 #   SKIP_STAGE=1 build/scripts/build.sh <dir>                only recompile the shell (reuse app.phar, php-win)
 #   STAGE_ONLY=1 build/scripts/build.sh <dir>                only PHP for Windows and app.phar (dev-deploy.sh)
+#   PLAIN_SOURCE=1 build/scripts/build.sh <dir>              the app's PHP not encrypted, whatever ENCRYPT_SOURCE in
+#                                                            desktop.conf says (dev-deploy.sh)
 #   UNSEALED=1 build/scripts/build.sh <dir>                  an empty integrity list: the exe does not check its files
 #                                                            (dev-deploy.sh --shell, so app.phar can be swapped)
 #   ALLOW_DIRTY=1 build/scripts/build.sh <dir>               build although this repo has uncommitted changes: a sealed
@@ -27,7 +29,8 @@
 #   4. <dir>/build/frontend (the loading page, unless the app has its own) and build/windows/hooks.nsh (the
 #      installer hooks: the WebView2 check, php\ cleared on update)
 #   5. <dir>/build/noirapi.dll (crates/noirapi-php: the shell's native library, next to the exe once installed; for
-#      now the SAPI, linked to php8ts.dll), then <dir>/build/integrity: the SHA-256 of app.phar, noirapi.dll and every
+#      now the SAPI, linked to php8ts.dll, with the key of the app's encrypted PHP, <dir>/build/source-key, if it asks
+#      for that: ENCRYPT_SOURCE), then <dir>/build/integrity: the SHA-256 of app.phar, noirapi.dll and every
 #      file in php\, which the app compiles in (ShellConfig::sealed) and checks at every launch before it loads PHP
 #   6. cross-compile the app's Tauri crate and bundle the NSIS installer -> <dir>/dist/, with the shell's installer
 #      settings (tauri-config.php: per-user install, the hooks, Tauri's WebView2 step off) under the app's own
@@ -114,7 +117,7 @@ if [ -z "${SKIP_STAGE:-}" ]; then
     APP_DIR=$(cd "$DESKTOP/${APP_ROOT:?desktop.conf: APP_ROOT}" && pwd)
     stage_mounts "$SHELL_REPO" "$APP_DIR" "$DESKTOP"
     capped_run stage --user "$(id -u):$(id -g)" -e HOME=/tmp/stage-home \
-        -e PHP_BIN=php -e COMPOSER_BIN=/usr/local/bin/composer \
+        -e PHP_BIN=php -e COMPOSER_BIN=/usr/local/bin/composer -e PLAIN_SOURCE="${PLAIN_SOURCE:-}" \
         "${STAGE_MOUNTS[@]}" -w "$SHELL_REPO" \
         "$STAGE_IMAGE" "$SHELL_REPO/build/scripts/stage-app.sh" "$DESKTOP"
 fi
@@ -122,6 +125,12 @@ fi
 if [ -n "${STAGE_ONLY:-}" ]; then
     echo "== staged (STAGE_ONLY): $DESKTOP/build/app.phar"
     exit 0
+fi
+
+# an app.phar of dev-deploy.sh (plain) must not go into an installer of an app that asks for encryption
+if [ "${ENCRYPT_SOURCE:-}" = 1 ] && [ -z "${PLAIN_SOURCE:-}" ] && [ ! -f "$DESKTOP/build/source-key" ]; then
+    echo "ENCRYPT_SOURCE: build/app.phar is not encrypted (no build/source-key): build without SKIP_STAGE" >&2
+    exit 1
 fi
 
 APP_NAME=$(sed -n 's/^ *"productName": *"\([^"]*\)".*/\1/p' "$DESKTOP/src-tauri/tauri.conf.json" | head -1)
@@ -208,7 +217,10 @@ capped_run build-windows "${HOST_IDS[@]}" \
         tar -cf - --exclude=target --exclude=gen --exclude=dist --exclude="build/app" $COPY | tar -xf - -C /work
 
         # noirapi.dll: built with the shell workspace (its lock); installed next to the exe (bundle.resources)
-        (cd "/work/$SHELL_REL" && cargo xwin build --release --locked --target "$TARGET" -p noirapi-php)
+        # with the key of the encrypted PHP of this app.phar, or none
+        key=
+        [ ! -f "/src/$APP_REL/build/source-key" ] || key=$(cat "/src/$APP_REL/build/source-key")
+        (cd "/work/$SHELL_REL" && NOIRAPI_SOURCE_KEY=$key cargo xwin build --release --locked --target "$TARGET" -p noirapi-php)
         cp "/target/$TARGET/release/noirapi.dll" "/work/$APP_REL/build/noirapi.dll"
         rm -f "/work/$APP_REL/build/php-win/noirapi.dll" # an earlier layout
         # the list the exe checks at launch, with the paths as installed (php-win is php\)

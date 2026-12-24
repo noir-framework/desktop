@@ -46,6 +46,8 @@
 //!   run ([`LOG_LIMIT`]): one warning in a loop could fill the disk.
 //! - CHANGES 2026-12-24: a request's line in `php.log` leaves out what somebody searched for and what signs them in
 //!   ([`logged_uri`]).
+//! - CHANGES 2026-12-24: an app whose own PHP is encrypted in `app.phar` runs without OPcache's file cache
+//!   ([`EmbedOptions::encrypted_settings`]).
 
 use std::ffi::CString;
 use std::fmt::Write as _;
@@ -223,6 +225,21 @@ impl EmbedOptions {
             }
         }
         settings.extend(self.settings.iter().cloned());
+
+        settings
+    }
+
+    /// After [`Self::all_settings`], for an app whose own PHP is encrypted in `app.phar` (`noirapi.dll` then holds its
+    /// key): no file cache, whose compiled code would lie in `temp\opcache` with every string and comment of the source
+    /// readable. So each launch compiles again, in memory. Without the file cache there is nothing to fall back on
+    /// should Windows not map a second copy's shared memory where the first has it, so each start has its own.
+    #[must_use]
+    pub fn encrypted_settings(&self) -> Vec<String> {
+        let mut settings = vec!["opcache.file_cache=".to_string()];
+        if cfg!(windows) {
+            settings.push(format!("opcache.cache_id={}", self.launch_id));
+            settings.push("opcache.file_cache_fallback=0".to_string());
+        }
 
         settings
     }
@@ -542,7 +559,11 @@ impl Php {
             std::env::set_current_dir(dir).map_err(|e| fail(format!("working directory {}: {e}", dir.display())))?;
         }
 
-        let settings = cstrings(&options.all_settings()).map_err(fail)?;
+        let mut settings = options.all_settings();
+        if ffi::has_source_key(api) {
+            settings.extend(options.encrypted_settings());
+        }
+        let settings = cstrings(&settings).map_err(fail)?;
         let env: Vec<(CString, Vec<u8>)> = options
             .environment()
             .into_iter()
@@ -1031,7 +1052,7 @@ mod ffi {
     type LogFn = extern "C" fn(*const c_char, usize);
 
     /// The version of [`Api`] this shell speaks: `crates/noirapi-php`'s `ABI`.
-    const ABI: u32 = 3;
+    const ABI: u32 = 4;
 
     /// The table `noirapi_php_open()` returns: `crates/noirapi-php`'s `Api`, field for field (the structs as `sapi.c`
     /// declares them).
@@ -1046,6 +1067,7 @@ mod ffi {
         response_free: unsafe extern "C" fn(*mut RawResponse),
         shutdown: unsafe extern "C" fn(),
         stderr_to: unsafe extern "C" fn(*const c_void) -> c_int,
+        has_source_key: unsafe extern "C" fn() -> c_int,
     }
 
     type Open = unsafe extern "C" fn() -> *const Api;
@@ -1181,6 +1203,12 @@ mod ffi {
     pub fn is_zts(api: &Api) -> bool {
         // SAFETY: reads a compile-time constant of sapi.c, no arguments, no state
         unsafe { (api.is_zts)() == 1 }
+    }
+
+    /// Whether the library holds the key of the app's encrypted PHP.
+    pub fn has_source_key(api: &Api) -> bool {
+        // SAFETY: as is_zts()
+        unsafe { (api.has_source_key)() == 1 }
     }
 
     pub fn startup(api: &Api, settings: &[CString], env: &[(CString, Vec<u8>)], threads: usize) -> Result<(), String> {

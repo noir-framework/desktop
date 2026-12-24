@@ -25,6 +25,7 @@
  *   shell can check PHP's files before anything of PHP is loaded.
  * - CHANGES 2026-12-01: the body goes to the shell as it is written (nsp_request.write): it was collected in a buffer
  *   that doubled as it grew, and copied whole by the shell, so a big export was in memory twice over at least.
+ * - CHANGES 2026-12-24: the app's own PHP may be encrypted in app.phar (nsp_compile_file).
  */
 
 #include <php.h>
@@ -40,8 +41,12 @@
 # include <io.h>
 #endif
 
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* NSP_HAS_KEY and nsp_key, from NOIRAPI_SOURCE_KEY at compile time (build.rs) */
+#include "source_key.h"
 
 /* ---- the shell's side (src/embed.rs mirrors these structs) ---- */
 
@@ -132,11 +137,156 @@ static context *current(void)
     return (context *) SG(server_context);
 }
 
+/* ---- the app's encrypted PHP ---- */
+
+/*
+ * An app may ask for its own PHP to be encrypted in app.phar (desktop.conf, ENCRYPT_SOURCE; build/scripts/
+ * encrypt-source.php). Such a file is
+ *
+ *     "NSPENC1\n"  nonce (12 bytes)  ChaCha20(key, nonce; "NSPENC1\n" + the PHP file)
+ *
+ * and is decrypted here, in memory, when PHP compiles it. The key is made anew for every build and compiled into this
+ * library, so whoever takes the library apart has it: this stops reading the code by opening the archive, no more. That
+ * the file is the build's own is not checked here but by the shell, which checks app.phar's SHA-256 at launch.
+ */
+#define NSP_MAGIC "NSPENC1\n"
+#define NSP_MAGIC_LEN 8
+#define NSP_NONCE_LEN 12
+
+static zend_op_array *(*next_compile_file)(zend_file_handle *file, int type) = NULL;
+
+static uint32_t load32(const unsigned char *p)
+{
+    return (uint32_t) p[0] | (uint32_t) p[1] << 8 | (uint32_t) p[2] << 16 | (uint32_t) p[3] << 24;
+}
+
+static uint32_t rotl32(uint32_t x, int n)
+{
+    return x << n | x >> (32 - n);
+}
+
+#define NSP_QUARTER(a, b, c, d) \
+    x[a] += x[b]; x[d] = rotl32(x[d] ^ x[a], 16); \
+    x[c] += x[d]; x[b] = rotl32(x[b] ^ x[c], 12); \
+    x[a] += x[b]; x[d] = rotl32(x[d] ^ x[a], 8); \
+    x[c] += x[d]; x[b] = rotl32(x[b] ^ x[c], 7)
+
+/* RFC 8439's ChaCha20, the block counter from 0: len bytes of in, XORed with the key stream, to out. A file of 256 GB
+ * would wrap the counter; PHP reads none. */
+static void chacha20(unsigned char *out, const unsigned char *in, size_t len, const unsigned char *key,
+                     const unsigned char *nonce)
+{
+    uint32_t state[16] = {0x61707865, 0x3320646e, 0x79622d32, 0x6b206574};
+    for (int i = 0; i < 8; i++) {
+        state[4 + i] = load32(key + 4 * i);
+    }
+    for (int i = 0; i < 3; i++) {
+        state[13 + i] = load32(nonce + 4 * i);
+    }
+
+    for (size_t at = 0; at < len; at += 64, state[12]++) {
+        uint32_t x[16];
+        memcpy(x, state, sizeof(x));
+        for (int round = 0; round < 10; round++) {
+            NSP_QUARTER(0, 4, 8, 12);
+            NSP_QUARTER(1, 5, 9, 13);
+            NSP_QUARTER(2, 6, 10, 14);
+            NSP_QUARTER(3, 7, 11, 15);
+            NSP_QUARTER(0, 5, 10, 15);
+            NSP_QUARTER(1, 6, 11, 12);
+            NSP_QUARTER(2, 7, 8, 13);
+            NSP_QUARTER(3, 4, 9, 14);
+        }
+        size_t n = len - at < 64 ? len - at : 64;
+        for (size_t i = 0; i < n; i++) {
+            uint32_t word = x[i / 4] + state[i / 4];
+            out[at + i] = in[at + i] ^ (unsigned char) (word >> (8 * (i % 4)));
+        }
+    }
+}
+
+/*
+ * PHP's compiler for files, behind OPcache's (which asks only for what it does not hold). A file that is encrypted and
+ * cannot be decrypted is a fatal error, never handed on: without "<?php" in it PHP would print it to the page.
+ */
+static zend_op_array *nsp_compile_file(zend_file_handle *file, int type)
+{
+    /* app.phar itself (not a file in it): phar's own hook reads its stub; here it would be read whole */
+    const char *name = file->filename != NULL ? ZSTR_VAL(file->filename) : "";
+    if (strstr(name, ".phar") != NULL && strstr(name, "://") == NULL) {
+        return next_compile_file(file, type);
+    }
+
+    char *buf = NULL;
+    size_t len = 0;
+    if (zend_stream_fixup(file, &buf, &len) == FAILURE) {
+        /* as compile_file() ends here (zend_language_scanner.l); handed on, it would open the file and warn once more */
+        if (!EG(exception)) {
+            zend_message_dispatcher(type == ZEND_REQUIRE ? ZMSG_FAILED_REQUIRE_FOPEN : ZMSG_FAILED_INCLUDE_FOPEN, name);
+        }
+
+        return NULL;
+    }
+    /* what was read stays in file->buf, where the compiler finds it */
+    if (len < NSP_MAGIC_LEN || memcmp(buf, NSP_MAGIC, NSP_MAGIC_LEN) != 0) {
+        return next_compile_file(file, type);
+    }
+
+    if (NSP_HAS_KEY && len >= NSP_MAGIC_LEN + NSP_NONCE_LEN + NSP_MAGIC_LEN) {
+        const unsigned char *nonce = (const unsigned char *) buf + NSP_MAGIC_LEN;
+        size_t sealed = len - NSP_MAGIC_LEN - NSP_NONCE_LEN;
+        size_t size = sealed - NSP_MAGIC_LEN;
+        /* as zend_stream_fixup() leaves one: PHP's scanner reads up to ZEND_MMAP_AHEAD zeros past the end */
+        unsigned char *plain = safe_emalloc(1, sealed, ZEND_MMAP_AHEAD);
+        chacha20(plain, nonce + NSP_NONCE_LEN, sealed, nsp_key, nonce);
+        if (memcmp(plain, NSP_MAGIC, NSP_MAGIC_LEN) == 0) {
+            memmove(plain, plain + NSP_MAGIC_LEN, size);
+            memset(plain + size, 0, NSP_MAGIC_LEN + ZEND_MMAP_AHEAD);
+            efree(file->buf);
+            file->buf = (char *) plain;
+            file->len = size;
+
+            return next_compile_file(file, type);
+        }
+        efree(plain);
+    }
+
+    zend_error_noreturn(E_COMPILE_ERROR, "%s is encrypted for another build of the app: reinstall the app", name);
+}
+
+static PHP_MINIT_FUNCTION(nsp)
+{
+    next_compile_file = zend_compile_file;
+    zend_compile_file = nsp_compile_file;
+
+    return SUCCESS;
+}
+
+/* Only for its MINIT: it runs with the other modules', before OPcache puts its own hook in front of this one. */
+static zend_module_entry nsp_module_entry = {
+    STANDARD_MODULE_HEADER,
+    "noirapi-shell",
+    NULL,
+    PHP_MINIT(nsp),
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NO_VERSION_YET,
+    STANDARD_MODULE_PROPERTIES,
+};
+
+/* 1 when this library can read an app's encrypted PHP. */
+int nsp_has_source_key(void)
+{
+    return NSP_HAS_KEY;
+}
+
 /* ---- the SAPI ---- */
 
 static int nsp_module_startup(sapi_module_struct *module)
 {
-    return php_module_startup(module, NULL);
+    return php_module_startup(module, &nsp_module_entry);
 }
 
 static int nsp_deactivate(void)

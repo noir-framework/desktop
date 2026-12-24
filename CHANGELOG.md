@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+Smaller archives, the app's PHP encrypted on request, and a security review.
+
+- **`app.phar` leaves out what never runs.** The libraries' docs, tests and tool settings go by themselves (licences stay).
+  `DROP_PACKAGES="…"` in `desktop.conf` leaves out whole packages the app never uses; the build stops if its code still leads to
+  one, and names the candidates (`build/scripts/trim.php`). In two apps this took out about 30 % of the files.
+- **`ENCRYPT_SOURCE=1` in `desktop.conf` encrypts the app's own PHP in `app.phar`**, with a key made anew for each build and
+  compiled into `noirapi.dll`. A deterrent, not a lock: the key is in the installed app (SECURITY.md). Off by default. With
+  it, OPcache keeps no compiled code on disk, so the first page after a start takes longer. A file encrypted for another
+  build is an error, never printed. The ABI of `noirapi.dll` is 4.
+
 A security review of the whole repository. No way in from outside was found; these close what one mistake elsewhere (a
 script injected into a page, a bad release of a package) could have used.
 
@@ -37,6 +47,9 @@ script injected into a page, a bad release of a package) could have used.
 - A release build ignores `OPENSSL_CONF`, `SSLKEYLOGFILE` and the like in its environment.
 - Outside Windows the app's data folder is readable by its user only.
 - The gate refuses code that can panic unseen (a release build ends at a panic) and builds `sapi.c` with strict warnings.
+
+An app that takes this version deletes its `src-tauri/capabilities/` and refuses an empty service token; nothing else changes
+for it.
 
 ## 0.5.0 (2026-12-23)
 

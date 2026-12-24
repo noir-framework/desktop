@@ -12,7 +12,8 @@
 # | unused dependencies | cargo machete                                                              |
 # | build scripts       | tauri-config-test.php (whose installer settings win), app-name-test.sh,    |
 # |                     | clean-tree-test.sh, stage-mounts-test.sh (what staging sees of this PC),   |
-# |                     | staged-leaks-test.sh (what an app.phar may not take along)                 |
+# |                     | staged-leaks-test.sh (what an app.phar may not take along), trim-test.sh,  |
+# |                     | encrypt-source-test.sh                                                     |
 # | supply chain        | pins-test.sh: actions and images pinned by their content                   |
 #
 # The source is copied into the container, so nothing is written to the repo. The example app needs what its build
@@ -59,11 +60,18 @@ capped_run gate \
         # libnoirapi.so for the embedded-PHP tests (tests/embed.rs loads it as the shell loads noirapi.dll)
         step cargo build -p noirapi-php --locked
         step cargo test --workspace --locked
+        # once more with a key in the library (the workspace run above had none): an app.phar with encrypted PHP
+        key=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
+        step env NOIRAPI_SOURCE_KEY=$key cargo build -p noirapi-php --locked
+        step env NOIRAPI_SOURCE_KEY=$key cargo test -p noirapi-shell-php --locked --test encrypted
+        step cargo build -p noirapi-php --locked
         step php build/scripts/tauri-config-test.php
         step bash build/scripts/app-name-test.sh
         step bash build/scripts/clean-tree-test.sh
         step bash build/scripts/stage-mounts-test.sh
         step bash build/scripts/staged-leaks-test.sh
+        step bash build/scripts/trim-test.sh
+        step bash build/scripts/encrypt-source-test.sh
         step bash build/scripts/pins-test.sh
         step cargo deny --locked check
         step cargo machete

@@ -24,7 +24,8 @@ An app's repo, a sibling of this one (e.g. `~/src/myapp`), holds a `desktop/` fo
 ```text
 desktop/
   desktop.conf                 what to stage and how: APP_ROOT, STAGE_PATHS, CONFIG_NAME, PHP_EXTENSIONS, BIN_NAME,
-                               PUBLISHER (and COPYRIGHT), PRE_STAGE / POST_STAGE hooks (see examples/hello/desktop.conf)
+                               PUBLISHER (and COPYRIGHT), PRE_STAGE / POST_STAGE hooks, DROP_PACKAGES, ENCRYPT_SOURCE
+                               (see examples/hello/desktop.conf)
   src-tauri/                   the app's Tauri crate: main.rs (a ShellConfig), tauri.conf.json (name, identifier,
                                icons, resources: the installer settings come from the shell), Cargo.lock
   templates/<config>.neon.tpl  the app's desktop config (optional), prebuilt into the archive
@@ -52,6 +53,25 @@ fn main() {
 
 Its `Cargo.toml` takes `noirapi-shell = { path = "../../../noirapi-desktop/crates/noirapi-shell" }` and the same pinned
 `tauri`/`tauri-build` as this workspace. That becomes a git dependency once this repo has a remote.
+
+### What goes into `app.phar`
+
+`build/scripts/trim.php` takes out what an installed app never runs: the libraries' own docs, tests and tool settings
+(licences stay), and the whole packages the app names in `desktop.conf`, e.g. a mailer Composer installs with the framework:
+
+```bash
+DROP_PACKAGES="symfony/mailer symfony/mime egulias/email-validator"
+```
+
+It follows the app's code from class to class, so **the build stops when the code still leads to a named package**, with the file and the
+class, and it names the packages nothing leads to. It cannot see a class whose name is put together at run time: run
+the app's tests without those packages once.
+
+`ENCRYPT_SOURCE=1` encrypts the app's own PHP (all but `vendor/`) with a key made anew for each build and compiled into
+`noirapi.dll` (`build/scripts/encrypt-source.php`; the DLL decrypts a file when PHP compiles it). It is **a deterrent, not
+a lock**: the key is in the installed app (SECURITY.md). Its price: OPcache keeps no compiled code on disk, where it would be
+readable, so the first page after each start is compiled again (87 ms instead of 31 for an app of 280 files, on Linux), and
+the installer grows a little, as encrypted code does not compress. The app must not read its own PHP files as text.
 
 ### What gets installed
 
@@ -117,6 +137,7 @@ SKIP_STAGE=1 build/scripts/build.sh <dir>  # only recompile the shell
 UNSEALED=1 build/scripts/build.sh <dir>    # an exe that does not check its files (the dev loop's)
 TAURI_CONFIG='{"identifier":"com.x.test"}' build/scripts/build.sh <dir>  # a test build with its own data folder
 build/scripts/build.sh <dir> --rebuild     # rebuild the Docker images too
+PLAIN_SOURCE=1 build/scripts/build.sh <dir>  # leave the app's PHP plain in spite of its ENCRYPT_SOURCE=1 (dev-deploy.sh does)
 PUBLISHER="Acme Ltd" build/scripts/build.sh <dir>  # another publisher for this build (default: desktop.conf's)
 APP_BUILD_REMOTE_URL=http://localhost:8080 build/scripts/build.sh <dir>  # APP_BUILD_* reach the app's crate: option_env!()
 build/scripts/dev-deploy.sh ../myapp/desktop  # dev loop on this PC's Windows: new app.phar into the installed app, restart
@@ -158,6 +179,7 @@ its `PRE_STAGE` such as an npm build, the phar) runs in one too (`build/docker/s
 | `build/ca/` | `cacert.pem`, the CA bundle (Mozilla's roots from curl.se, pinned by date and SHA-256; `update.sh <date>` replaces it). Every build copies it into the app's `php/`. php.net's Windows PHP ships none, and its curl does not read Windows' certificate store: every https call through curl failed (error 60) until the shell set `curl.cainfo` (`settings::ca_bundle`) |
 | `build/docker/php.Dockerfile` | the official PHP 8.5.14 **thread-safe** x64 build (sha256-checked); `php-pick.sh` copies `php8ts.dll` and an app's `PHP_EXTENSIONS` with the DLLs each one loads; the shell loads every extension found there |
 | `build/scripts/stage-app.sh` | stages an app (`desktop.conf`), production `vendor/`, the router, the config, `noirapi prebuild`, `app.phar`, `build-id` |
+| `build/scripts/trim.php`, `encrypt-source.php` | what is taken out of the staged app, and its own PHP encrypted when it asks (*What goes into `app.phar`*) |
 | `build/scripts/build-phar.php` | the archive whose stub is the router, **without a phar signature**: PHP would check one by hashing the whole archive on every request (~27 ms for 30 MB, against ~1.2 ms without); the shell's launch check (`build/integrity`) covers the file instead, and PHP runs with `phar.require_hash=0` |
 | `build/scripts/build.sh` | images, PHP, staging, loading page, icons, `build/noirapi.dll`, the integrity list (`build/integrity`: SHA-256 of `app.phar`, `noirapi.dll` and every file in `php\`), cross-compile, NSIS installer |
 | `examples/hello` | the smallest app on the shell (plain PHP, no Composer): what the shell gave PHP |

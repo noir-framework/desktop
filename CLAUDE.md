@@ -74,7 +74,8 @@ call PHP with `X-Noirapi-Shell: <launch token>`, a header stripped from every wi
 own pages count as local to Tauri, so a file in `src-tauri/capabilities/` would open it to them.
 
 **The build** (`build.sh`): `stage-app.sh` packs the app into an unsigned `app.phar`, readable by everyone who has the
-installer (`staged-leaks.sh` refuses keys and this PC's paths); `php-pick.sh` takes PHP and the
+installer (`staged-leaks.sh` refuses keys and this PC's paths; `trim.php` takes out what never runs, `DROP_PACKAGES`; with
+`ENCRYPT_SOURCE=1` the app's own PHP is encrypted, its key `build/source-key` compiled into `noirapi.dll`); `php-pick.sh` takes PHP and the
 extensions (`desktop.conf`, plus `extensions.sh` for every app) from the official build; the SHA-256 of all of them goes
 into `build/integrity`, which the app's crate compiles in (`.sealed(include_str!(…))`). So any file added to the install
 must be in that list, or the launch is refused. `UNSEALED=1` builds an exe that skips the check.

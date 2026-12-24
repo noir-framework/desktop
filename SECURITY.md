@@ -20,6 +20,12 @@ The installer is no safe place: `app.phar` is a plain archive, and anybody who h
 code and its desktop config. The build refuses keys and the build PC's paths in it (`build/scripts/staged-leaks.sh`), but
 only the app can leave out code that is the server's business (`STAGE_PATHS`, `POST_STAGE`).
 
+An app can have its own PHP encrypted in there (`ENCRYPT_SOURCE=1` in `desktop.conf`). That keeps the code from being read
+by opening the archive, and from people who look no further. It is no protection against somebody who takes the app
+apart: `noirapi.dll` has to hold the key, and PHP the decrypted code in memory. So it changes nothing about the rule
+above: no password, key or server address that must stay secret belongs in an app, encrypted or not. Templates
+(`.latte`), SQL, the neon config and what the browser gets are not encrypted.
+
 Not covered: a program that already runs as the same user can do what the user can, replace the exe included, or
 the compiled PHP code OPcache keeps in the app's `temp\opcache`; an unsigned exe (code signing is the app's); what the
 app's own PHP code allows.

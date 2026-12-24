@@ -10,7 +10,8 @@
 #      checked by SHA-256 in the page against PHP's of the saved upload; then the close tests
 #      (.github/scripts/close-tests.ps1): the window closed idle, busy, starting and with a document window open, and
 #      the process must end each time; then a release build of it must keep DevTools' port closed when
-#      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS or WebView2's registry policy asks for it (noirapi-shell's guard.rs)
+#      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS or WebView2's registry policy asks for it (noirapi-shell's guard.rs);
+#      then the release build with its PHP encrypted (ENCRYPT_SOURCE), and refused without its key
 #
 # Not here: the NSIS installer and the integrity seal (build.sh builds those in Docker); the window runs unsealed.
 name: Windows
@@ -64,7 +65,15 @@ jobs:
           docker run --rm -e PHP_BIN=php -v "$PWD:/src" -w /src php:8.5-cli-bookworm@sha256:a46a30aa1caf32c10565e24aba8c311842c48befea929bfe8881f4aaa6dd056d bash -c \
             "apt-get update -qq && apt-get install -y -qq rsync > /dev/null && build/scripts/stage-app.sh examples/hello \
              && chown -R $(id -u):$(id -g) examples/hello/build"
-          ls -la examples/hello/build
+          # the same app with its PHP encrypted, for the last test
+          cp examples/hello/build/app.phar plain.phar
+          docker run --rm -e PHP_BIN=php -e ENCRYPT_SOURCE=1 -v "$PWD:/src" -w /src php:8.5-cli-bookworm@sha256:a46a30aa1caf32c10565e24aba8c311842c48befea929bfe8881f4aaa6dd056d bash -c \
+            "apt-get update -qq && apt-get install -y -qq rsync > /dev/null && build/scripts/stage-app.sh examples/hello \
+             && chown -R $(id -u):$(id -g) examples/hello/build"
+          mkdir examples/hello/build/encrypted
+          mv examples/hello/build/app.phar examples/hello/build/source-key examples/hello/build/encrypted/
+          mv plain.phar examples/hello/build/app.phar
+          ls -la examples/hello/build examples/hello/build/encrypted
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -72,6 +81,7 @@ jobs:
           path: |
             examples/hello/build/app.phar
             examples/hello/build/build-id
+            examples/hello/build/encrypted/
             examples/hello/build/php-win/
 
   windows:
@@ -135,6 +145,15 @@ jobs:
           cargo test -p noirapi-shell-php --locked --test last_words
           if ($LASTEXITCODE -ne 0) { throw "PHP's last words did not reach php.log" }
           if ($failed -gt 0) { throw "the embedded-PHP tests failed in $failed of 20 rounds" }
+          # an app's encrypted PHP: a library without its key, then one with it
+          cargo test -p noirapi-shell-php --locked --test encrypted
+          if ($LASTEXITCODE -ne 0) { throw 'encrypted PHP: the library without the key failed' }
+          $env:NOIRAPI_SOURCE_KEY = '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f'
+          cargo build -p noirapi-php --locked
+          cargo test -p noirapi-shell-php --locked --test encrypted
+          if ($LASTEXITCODE -ne 0) { throw 'encrypted PHP: the library with the key failed' }
+          Remove-Item Env:NOIRAPI_SOURCE_KEY
+          cargo build -p noirapi-php --locked
 
       - name: Build examples/hello (native, unsealed)
         if: ${{ !cancelled() }}
@@ -382,6 +401,60 @@ jobs:
           if ($first -notmatch 'the previous run ended without stopping PHP .*its last line: Hard memory limit') {
             throw "the next start did not name the run that died: $first"
           }
+
+      # ENCRYPT_SOURCE: the release build with an encrypted app.phar, and noirapi.dll with its key, then without
+      - name: An app with encrypted PHP
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: |
+          $base = "$env:LOCALAPPDATA\org.noirapi.hello"
+          $phpLog = "$base\logs\php.log"
+          $dir = 'target/release'
+          $line = ' GET / .* ms, peak'
+          # starts the app, returns the log's line of its first page, and leaves the data folder for the next start
+          function Start-Page([string] $what) {
+            Get-Process hello, msedgewebview2 -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep 3
+            Remove-Item $phpLog -ErrorAction SilentlyContinue
+            $app = Start-Process "$dir/hello.exe" -PassThru
+            foreach ($i in 1..90) {
+              if ((Test-Path $phpLog) -and (Select-String -Path $phpLog -Pattern $line -Quiet -ErrorAction SilentlyContinue)) { break }
+              if ($app.HasExited) { break }
+              Start-Sleep 1
+            }
+            $first = Select-String -Path $phpLog -Pattern $line -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
+            Write-Host "$what`: $($first.Line)"
+            return "$($first.Line)"
+          }
+          function Compiled { @(Get-ChildItem "$base\temp\opcache" -Recurse -Filter *.bin -ErrorAction SilentlyContinue).Count }
+          Remove-Item -Recurse -Force $base -ErrorAction SilentlyContinue
+          Start-Page 'plain, first start' | Out-Null
+          Start-Page 'plain, second start' | Out-Null
+          if ((Compiled) -eq 0) { throw 'a plain app has no OPcache file cache: the check below would prove nothing' }
+
+          # hello finds its files next to the exe
+          Copy-Item examples/hello/build/encrypted/app.phar "$dir/app.phar" -Force
+          if (Select-String -Path "$dir/app.phar" -Pattern 'selftest.log' -SimpleMatch -Quiet) { throw 'app.phar is not encrypted' }
+          Remove-Item -Recurse -Force $base -ErrorAction SilentlyContinue
+          '== noirapi.dll without the key: refused'
+          $page = Start-Page 'without the key'
+          Get-Content $phpLog
+          if ($page -notmatch '\] 500 GET / ') { throw "without the key the page should be an error: $page" }
+          if (-not (Select-String -Path $phpLog -Pattern 'is encrypted for another build of the app' -Quiet)) { throw 'php.log does not say why' }
+
+          '== with the key'
+          Get-Process hello, msedgewebview2 -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          Start-Sleep 3
+          $env:NOIRAPI_SOURCE_KEY = (Get-Content examples/hello/build/encrypted/source-key -Raw).Trim()
+          cargo build --release -p noirapi-php --locked
+          Remove-Item Env:NOIRAPI_SOURCE_KEY
+          Remove-Item -Recurse -Force $base -ErrorAction SilentlyContinue
+          foreach ($start in 'first', 'second') {
+            $page = Start-Page "encrypted, $start start"
+            if ($page -notmatch '\] 200 GET / ') { Get-Content $phpLog; throw "an encrypted app did not start: $page" }
+          }
+          if ((Compiled) -ne 0) { throw 'the compiled code of an encrypted app is on the disk' }
 
       - name: Upload the run's log and screenshot
         if: always()

@@ -180,7 +180,10 @@ if [ ! -f "$DESKTOP/src-tauri/icons/32x32.png" ]; then
 fi
 
 echo "== libnoirapi.dylib (crates/noirapi-php)"
-(cd "$SHELL_REPO" && cargo build --release --locked -p noirapi-php)
+# with the key of the encrypted PHP of this app.phar, or none (build.sh)
+SOURCE_KEY=
+[ ! -f "$DESKTOP/build/source-key" ] || SOURCE_KEY=$(cat "$DESKTOP/build/source-key")
+(cd "$SHELL_REPO" && NOIRAPI_SOURCE_KEY=$SOURCE_KEY cargo build --release --locked -p noirapi-php)
 cp "$CARGO_TARGET_DIR/release/libnoirapi.dylib" "$BUILD/libnoirapi.dylib"
 LINKED=$(otool -L "$BUILD/libnoirapi.dylib" | awk '/libphp/ { print $1 }')
 if [ -z "$LINKED" ]; then

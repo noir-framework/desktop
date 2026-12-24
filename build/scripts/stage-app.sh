@@ -12,8 +12,12 @@
 #              --classmap-authoritative); htdocs/router.php (build/templates/router.php); the desktop config;
 #              prebuilt/ (noirapi prebuild) when the app is on noirapi/framework
 #   app.phar   all of it (build-phar.php; no phar signature: the shell checks the file's SHA-256 at launch), once
+#              trim.php has taken out what the app never runs (DROP_PACKAGES in desktop.conf names whole packages),
 #              shared-state-check.php has found no putenv() and no persistent connection in the app's own code, and
 #              staged-leaks.sh no path of this PC, key or server config
+#   source-key with ENCRYPT_SOURCE=1 in desktop.conf: the app's own PHP is encrypted in app.phar (encrypt-source.php),
+#              and this is its key, new for each build, which the build compiles into noirapi.dll. PLAIN_SOURCE=1 in
+#              the environment leaves it plain (dev-deploy.sh, whose app.phar has to run with the installed DLL)
 #   build-id   compiled into the shell: temp\ is emptied when it changes
 #
 # noirapi/framework normally comes from Packagist. While the framework is changed alongside the app it may come from a
@@ -143,12 +147,23 @@ if [ -f "$CONSOLE" ]; then
     fi
 fi
 
+echo "== what the app never runs"
+# DROP_PACKAGES: names without spaces, split on purpose
+# shellcheck disable=SC2086
+"$PHP_BIN" "$SHELL_REPO/build/scripts/trim.php" "$OUT" ${DROP_PACKAGES:-}
+
 echo "== shared state"
 # the app runs on several PHP threads of one process: no putenv(), no persistent connections in its own code
 "$PHP_BIN" "$SHELL_REPO/build/scripts/shared-state-check.php" "$OUT"
 
 echo "== nothing of this PC"
 bash "$SHELL_REPO/build/scripts/staged-leaks.sh" "$OUT" "$ROOT" "$DESKTOP" "$SHELL_REPO"
+
+rm -f "$DESKTOP/build/source-key"
+if [ "${ENCRYPT_SOURCE:-}" = 1 ] && [ -z "${PLAIN_SOURCE:-}" ]; then
+    echo "== the app's own PHP, encrypted"
+    "$PHP_BIN" "$SHELL_REPO/build/scripts/encrypt-source.php" "$OUT" "$DESKTOP/build/source-key"
+fi
 
 echo "== app.phar"
 "$PHP_BIN" -d phar.readonly=0 -d phar.require_hash=0 "$SHELL_REPO/build/scripts/build-phar.php" "$OUT" "$DESKTOP/build/app.phar"

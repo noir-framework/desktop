@@ -70,6 +70,11 @@ if [ -z "${SKIP_STAGE:-}" ]; then
     STAGE_ONLY=1 "$SHELL_REPO/build/scripts/build.sh" "$DESKTOP"
 fi
 
+if [ "${ENCRYPT_SOURCE:-}" = 1 ] && [ -z "${PLAIN_SOURCE:-}" ] && [ ! -f "$DESKTOP/build/source-key" ]; then
+    echo "ENCRYPT_SOURCE: build/app.phar is not encrypted (no build/source-key): build without SKIP_STAGE" >&2
+    exit 1
+fi
+
 echo "== PHP for Linux [${PHP_EXTENSIONS:-}] -> build/php-linux"
 rm -rf "$DESKTOP/build/php-linux"
 mkdir -p "$DESKTOP/build/php-linux"
@@ -151,7 +156,10 @@ capped_run build-linux "${HOST_IDS[@]}" \
         # $COPY: paths without spaces, split on purpose
         tar -cf - --exclude=target --exclude=gen --exclude=dist $COPY | tar -xf - -C /work
 
-        (cd "/work/$SHELL_REL" && cargo build --release --locked -p noirapi-php)
+        # with the key of the encrypted PHP of this app.phar, or none (build.sh)
+        key=
+        [ ! -f "/src/$APP_REL/build/source-key" ] || key=$(cat "/src/$APP_REL/build/source-key")
+        (cd "/work/$SHELL_REL" && NOIRAPI_SOURCE_KEY=$key cargo build --release --locked -p noirapi-php)
         cp /target/release/libnoirapi.so "/work/$APP_REL/build/libnoirapi.so"
         cd "/work/$APP_REL/build"
         if [ -n "$UNSEALED" ]; then
